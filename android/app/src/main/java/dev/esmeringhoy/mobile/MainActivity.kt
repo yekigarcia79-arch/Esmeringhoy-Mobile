@@ -1,0 +1,73 @@
+package dev.esmeringhoy.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import com.facebook.react.ReactActivity
+import com.facebook.react.ReactActivityDelegate
+import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
+import com.facebook.react.defaults.DefaultReactActivityDelegate
+
+class MainActivity : ReactActivity() {
+
+    override fun getMainComponentName(): String = "Esmeringhoy"
+
+    override fun createReactActivityDelegate(): ReactActivityDelegate =
+        DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // null on purpose: React Native's template does the same, because
+        // restoring fragment state makes the React root re-attach to a stale
+        // surface after process death.
+        super.onCreate(null)
+        applyStatusBarInset()
+        requestNotificationPermission()
+        android.util.Log.i("EsmEngine", "MainActivity.onCreate")
+    }
+
+    /**
+     * Android 13+ hides every notification — the playback notification
+     * included — until POST_NOTIFICATIONS is granted at runtime. Declaring it
+     * in the manifest is not enough.
+     */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+    }
+
+    /**
+     * The app draws edge to edge on Android 15+, which puts the first line of
+     * every screen under the clock. StatusBar.currentHeight reports 0 here, so
+     * the inset comes from the window instead: pad the content view by the
+     * status bar and cutout height once insets arrive.
+     */
+    private fun applyStatusBarInset() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        window.decorView.setOnApplyWindowInsetsListener { view, insets ->
+            val bars = insets.getInsets(
+                android.view.WindowInsets.Type.statusBars() or
+                    android.view.WindowInsets.Type.displayCutout(),
+            )
+            view.setPadding(bars.left, bars.top, bars.right, 0)
+            insets
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            stopService(Intent(this, PlaybackService::class.java))
+        }
+        super.onDestroy()
+    }
+
+    private companion object {
+        const val REQUEST_NOTIFICATIONS = 41
+    }
+}

@@ -1,0 +1,119 @@
+import React, { useCallback, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+
+import { engine, formatBytes } from '../services/engine';
+import { color, radius, space, type } from '../theme/theme';
+import {
+  Button,
+  Card,
+  Chip,
+  Header,
+  Meter,
+  Row,
+  ScreenScroll,
+  Section,
+} from '../components/Primitives';
+import type { CommonProps } from './types';
+
+export function ProfileScreen({
+  now,
+  user,
+  onSignOut,
+  onRefresh,
+}: CommonProps & {
+  user: string | null;
+  onSignOut: () => void;
+  onRefresh: () => void;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const run = useCallback(
+    async (label: string, action: () => Promise<unknown>) => {
+      setBusy(label);
+      try {
+        await action();
+        setNote(null);
+      } catch (error) {
+        setNote(String(error));
+      } finally {
+        setBusy(null);
+        onRefresh();
+      }
+    },
+    [onRefresh],
+  );
+
+  const cacheRatio = now.cache.cap > 0 ? now.cache.bytes / now.cache.cap : 0;
+  const initial = (user ?? '?').trim().charAt(0).toUpperCase() || '?';
+
+  return (
+    <ScreenScroll>
+      <Header title="You" eyebrow="Account" />
+
+      <View style={styles.account}>
+        <View style={styles.avatar}>
+          <Text style={styles.avatarLetter}>{initial}</Text>
+        </View>
+        <View style={styles.accountBody}>
+          <Text style={styles.accountName} numberOfLines={1}>
+            {user ?? 'Signed in'}
+          </Text>
+          <Text style={styles.accountSub}>One account across every device</Text>
+        </View>
+      </View>
+
+      <Section title="STORAGE">
+        <Card>
+          <Row label="Cache used" value={`${formatBytes(now.cache.bytes)} / ${formatBytes(now.cache.cap)}`} />
+          <Meter value={cacheRatio} />
+          <Row label="Cached tracks" value={String(now.cache.entries)} />
+          <View style={styles.chipRow}>
+            <Chip label="5 GB" onPress={() => void run('5gb', () => engine.setCacheLimit(5))} />
+            <Chip label="10 GB" onPress={() => void run('10gb', () => engine.setCacheLimit(10))} />
+            <Chip
+              label={busy === 'clear' ? 'Clearing…' : 'Clear cache'}
+              onPress={() => void run('clear', () => engine.clearCache())}
+            />
+          </View>
+        </Card>
+      </Section>
+
+      {note ? <Text style={styles.note}>{note}</Text> : null}
+
+      <Section title="SESSION">
+        <Button label="Sign out" icon="log-out" tone="danger" full onPress={onSignOut} />
+      </Section>
+    </ScreenScroll>
+  );
+}
+
+const styles = StyleSheet.create({
+  account: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    marginTop: space.xl,
+    padding: space.md,
+    borderRadius: radius.lg,
+    backgroundColor: color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+  },
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.surfaceHigh,
+  },
+  avatarLetter: { ...type.title, fontSize: 20, color: color.ink },
+  accountBody: { flex: 1, gap: 2 },
+  accountName: { ...type.headline, color: color.ink },
+  accountSub: { ...type.caption, color: color.inkDim },
+
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+
+  note: { ...type.small, color: color.danger, marginTop: space.md },
+});

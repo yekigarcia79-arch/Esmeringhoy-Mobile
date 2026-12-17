@@ -1,0 +1,28 @@
+node_modules/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+ios/Pods/
+.metro-health-check*
+
+# Build output and caches
+android/.kotlin/
+core/build-arm64/
+core/build/
+.cxx/
+*.hprof
+
+# Logs and local notes
+*.log
+*.apk
+*.aab
+
+# Editor / OS noise
+.idea/
+.DS_Store
+Thumbs.db
+nul

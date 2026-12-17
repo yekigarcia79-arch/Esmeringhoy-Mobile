@@ -1,0 +1,589 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, StyleSheet, Text, View } from 'react-native';
+
+import { AuthScreen } from './AuthScreen';
+import { AlbumScreen } from './screens/Album';
+import { ArtistScreen } from './screens/Artist';
+import { HomeScreen } from './screens/Home';
+import { ImportScreen } from './screens/Import';
+import { LibraryScreen } from './screens/Library';
+import { LyricsScreen } from './screens/Lyrics';
+import { PlayerScreen } from './screens/Player';
+import { PlaylistScreen } from './screens/Playlist';
+import { ProfileScreen } from './screens/Profile';
+import { QueueScreen } from './screens/Queue';
+import { SearchScreen } from './screens/Search';
+import type { Now } from './screens/types';
+import { auth, cmd, type Track } from './services/api';
+import { engine, eventPayload, type EngineSnapshot } from './services/engine';
+import { clearSession, loadSession } from './services/session';
+import { ProgressContext, type Progress } from './playback';
+import { TabBar, type TabKey } from './components/TabBar';
+import { TrackMenu } from './components/TrackMenu';
+import { LikesProvider, TrackActionsProvider } from './likes';
+import { MiniPlayer } from './components/MiniPlayer';
+import { Icon } from './components/Icon';
+import { Press } from './components/Press';
+import { Sheet } from './components/Sheet';
+import { Spin } from './components/Primitives';
+import { color, radius, space, type } from './theme/theme';
+
+const EMPTY_NOW: Now = {
+  track: null,
+  state: 'idle',
+  volume: 0.7,
+  cache: { bytes: 0, entries: 0, cap: 0 },
+};
+
+type Overlay = 'player' | 'queue' | 'lyrics' | 'playlist' | 'artist' | 'album' | 'import';
+
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { message: string | null }
+> {
+  state = { message: null as string | null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { message: error instanceof Error ? error.message : String(error) };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('[Esm] render error', error);
+  }
+
+  render() {
+    if (this.state.message) {
+      return (
+        <View style={styles.fatalScreen}>
+          <View style={styles.fatalIcon}>
+            <Icon name="x" size={18} tint={color.danger} />
+          </View>
+          <Text style={styles.fatalTitle}>Something broke</Text>
+          <Text style={styles.fatalBody}>{this.state.message}</Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function App(): React.JSX.Element {
+  return (
+    <ErrorBoundary>
+      <Shell />
+    </ErrorBoundary>
+  );
+}
+
+function friendlyError(raw: string): string {
+  if (raw.includes('BAD_HTTP_STATUS')) return 'The stream is unavailable right now. Tap play to retry.';
+  if (raw.includes('NETWORK') || raw.includes('Connection reset')) {
+    return 'The connection dropped. Tap play to retry.';
+  }
+  return raw;
+}
+
+function sameNow(a: Now, b: EngineSnapshot): boolean {
+  return (
+    a.track?.videoId === b.track?.videoId &&
+    a.state === b.state &&
+    a.volume === b.volume &&
+    a.cache.bytes === b.cache.bytes &&
+    a.cache.entries === b.cache.entries &&
+    a.cache.cap === b.cache.cap
+  );
+}
+
+function Shell(): React.JSX.Element {
+  const [now, setNow] = useState<Now>(EMPTY_NOW);
+  const [progress, setProgress] = useState<Progress>({ pos: 0, duration: 0 });
+  const [ready, setReady] = useState(false);
+  const [fatal, setFatal] = useState<string | null>(null);
+  const [user, setUser] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [tab, setTab] = useState<TabKey>('home');
+  const [searchSeed, setSearchSeed] = useState<string | undefined>(undefined);
+  const [playlistId, setPlaylistId] = useState<string | null>(null);
+  const [artistId, setArtistId] = useState<string | null>(null);
+  const [albumId, setAlbumId] = useState<string | null>(null);
+  const [menuTrack, setMenuTrack] = useState<Track | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  // Bumped whenever a sheet closes, so lists that changed behind it reload.
+  const [dataRev, setDataRev] = useState(0);
+  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const [sheetVisible, setSheetVisible] = useState(false);
+  const mounted = useRef(true);
+  const polling = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const apply = useCallback((next: EngineSnapshot) => {
+    setProgress(prev =>
+      Math.abs(prev.pos - next.pos) > 0.02 || prev.duration !== next.duration
+        ? { pos: next.pos, duration: next.duration }
+        : prev,
+    );
+    setNow(prev => (sameNow(prev, next) ? prev : {
+      track: next.track,
+      state: next.state,
+      volume: next.volume,
+      cache: next.cache,
+    }));
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await engine.snapshot();
+      if (mounted.current) apply(next);
+    } catch {
+      /* engine busy; the poll catches up */
+    }
+  }, [apply]);
+
+  useEffect(() => {
+    mounted.current = true;
+
+    const boot = async () => {
+      if (!engine.isAvailable) {
+        setFatal('Native engine module missing — the JNI library did not load.');
+        setAuthChecked(true);
+        return;
+      }
+      try {
+        await engine.create();
+        if (mounted.current) setReady(true);
+      } catch (error) {
+        if (mounted.current) setFatal(String(error));
+      }
+      const restored = await loadSession();
+      if (mounted.current) {
+        setUser(restored?.username ?? null);
+        setAuthChecked(true);
+      }
+    };
+    void boot();
+
+    const unsubscribe = engine.subscribe(event => {
+      if (!mounted.current) return;
+      if (event.name === 'player:error') {
+        setFatal(friendlyError(String(eventPayload(event).message ?? 'playback error')));
+      }
+    });
+
+    return () => {
+      mounted.current = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // The engine is polled on a timer rather than every frame: 500 ms while a
+  // track is playing, slower when it is not. Reading position into its own
+  // state keeps ticks from re-rendering the screens.
+  useEffect(() => {
+    if (!ready) return undefined;
+    let cancelled = false;
+
+    const tick = async () => {
+      const next = await engine.snapshot().catch(() => null);
+      if (cancelled) return;
+      if (next) apply(next);
+      polling.current = setTimeout(tick, next?.state === 'playing' ? 500 : 1200);
+    };
+    polling.current = setTimeout(tick, 250);
+
+    return () => {
+      cancelled = true;
+      if (polling.current) clearTimeout(polling.current);
+    };
+  }, [apply, ready]);
+
+  const onToggle = useCallback(async () => {
+    // An errored player ignores play() until it is re-prepared, so the first
+    // tap after a failed load re-opens the current track instead.
+    const track = now.track;
+    if (now.state === 'idle' && track) {
+      await engine.load({
+        videoId: track.videoId,
+        title: track.title,
+        artist: track.artist ?? '',
+        album: track.album ?? '',
+        duration: track.duration ?? 0,
+        thumb: track.thumb ?? '',
+      });
+      await refresh();
+      return;
+    }
+    await engine.togglePause();
+    await refresh();
+  }, [now.state, now.track, refresh]);
+
+  const onNext = useCallback(async () => {
+    await engine.playNext();
+    await refresh();
+  }, [refresh]);
+
+  const onPrevious = useCallback(async () => {
+    await engine.playPrevious();
+    await refresh();
+  }, [refresh]);
+
+  const onSeek = useCallback(
+    async (ratio: number) => {
+      const duration = progress.duration;
+      if (duration <= 0) return;
+      await engine.seek(duration * ratio);
+      await refresh();
+    },
+    [progress.duration, refresh],
+  );
+
+  const openOverlay = useCallback((next: Overlay) => {
+    setOverlay(next);
+    setSheetVisible(true);
+  }, []);
+
+  const onPlay = useCallback(
+    async (track: Track) => {
+      // Order matters: the server gates /api/stream on the track being in this
+      // device's player document. Loading the engine first gives a 403 and a
+      // "playback error", so the server is told first.
+      const accepted = await cmd('play', { track });
+      if (!accepted.ok) {
+        // Nothing to stream if the server did not register the track: /api/stream
+        // only serves what is already doc.current for this device.
+        setFatal(`server refused play (${accepted.status}): ${accepted.error ?? 'no detail'}`);
+        return;
+      }
+      const loaded = await engine.load({
+        videoId: track.videoId,
+        title: track.title,
+        artist: track.artist ?? '',
+        album: track.album ?? '',
+        duration: track.duration ?? 0,
+        thumb: track.thumb ?? '',
+      });
+      if (!loaded) setFatal('engine could not open the stream');
+      openOverlay('player');
+      await refresh();
+    },
+    [openOverlay, refresh],
+  );
+
+  const onSignOut = useCallback(async () => {
+    await auth.logout().catch(() => undefined);
+    await clearSession();
+    setUser(null);
+    setOverlay(null);
+    setSheetVisible(false);
+  }, []);
+
+  const closeOverlay = useCallback(() => setSheetVisible(false), []);
+
+  const note = useCallback((text: string) => {
+    setToast(text);
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  const openMenu = useCallback((track: Track) => setMenuTrack(track), []);
+
+  // Android's back gesture should unwind the app the way the UI does: close
+  // the sheet first, then leave a tab for Home, and only then exit.
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (overlay === 'lyrics') {
+        openOverlay('player');
+        return true;
+      }
+      if (overlay) {
+        closeOverlay();
+        return true;
+      }
+      if (tab !== 'home') {
+        setTab('home');
+        return true;
+      }
+      return false;
+    });
+    return () => subscription.remove();
+  }, [closeOverlay, openOverlay, overlay, tab]);
+
+  const common = useMemo(
+    () => ({ now, onPlay, onOpenPlayer: () => openOverlay('player'), onToggle }),
+    [now, onPlay, onToggle, openOverlay],
+  );
+
+  const openSearch = useCallback(
+    (query?: string) => {
+      setSearchSeed(query);
+      setTab('search');
+    },
+    [],
+  );
+
+  // All four tabs stay mounted and are hidden with `display: none`. Switching
+  // is then instant, scroll positions survive, and a search does not have to be
+  // retyped after a detour through the player.
+  const screens = useMemo(
+    () => (
+      <>
+        <View style={[styles.tabPane, tab !== 'home' && styles.hidden]}>
+          <HomeScreen
+            {...common}
+            onSearch={openSearch}
+            onOpenArtist={id => {
+              setArtistId(id);
+              openOverlay('artist');
+            }}
+          />
+        </View>
+        <View style={[styles.tabPane, tab !== 'search' && styles.hidden]}>
+          <SearchScreen
+            {...common}
+            initialQuery={searchSeed}
+            visible={tab === 'search'}
+            onClearSeed={() => setSearchSeed(undefined)}
+            onOpenArtist={id => {
+              setArtistId(id);
+              openOverlay('artist');
+            }}
+          />
+        </View>
+        <View style={[styles.tabPane, tab !== 'library' && styles.hidden]}>
+          <LibraryScreen
+            {...common}
+            onOpenPlaylist={id => {
+              setPlaylistId(id);
+              openOverlay('playlist');
+            }}
+            visible={tab === 'library'}
+            refreshKey={dataRev}
+            onImport={() => openOverlay('import')}
+          />
+        </View>
+        <View style={[styles.tabPane, tab !== 'profile' && styles.hidden]}>
+          <ProfileScreen
+            {...common}
+            user={user}
+            onSignOut={() => void onSignOut()}
+            onRefresh={() => void refresh()}
+          />
+        </View>
+      </>
+    ),
+    [common, onSignOut, openOverlay, openSearch, refresh, searchSeed, tab, user],
+  );
+
+  if (!authChecked) {
+    return (
+      <View style={styles.splash}>
+        <Text style={styles.splashMark}>Esmeringhoy</Text>
+        <Spin tint={color.inkMuted} />
+      </View>
+    );
+  }
+
+  if (!user) {
+    return (
+      <View style={styles.root}>
+        <AuthScreen onSignedIn={signed => setUser(signed?.username ?? 'signed-in')} />
+      </View>
+    );
+  }
+
+  return (
+    <ProgressContext.Provider value={progress}>
+      <LikesProvider>
+        <TrackActionsProvider openMenu={openMenu}>
+      <View style={styles.root}>
+        {!ready && !fatal ? (
+          <View style={styles.boot}>
+            <Spin small tint={color.inkMuted} />
+            <Text style={styles.bootText}>Starting engine…</Text>
+          </View>
+        ) : null}
+
+        {fatal ? (
+          <View style={styles.banner}>
+            <Icon name="x" size={14} tint={color.danger} />
+            <Text style={styles.bannerText} numberOfLines={3}>
+              {fatal}
+            </Text>
+            <Press
+              onPress={() => setFatal(null)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss error">
+              <Text style={styles.bannerDismiss}>Dismiss</Text>
+            </Press>
+          </View>
+        ) : null}
+
+        <View style={styles.content}>{screens}</View>
+
+        {now.track ? (
+          <MiniPlayer
+            track={now.track}
+            playing={now.state === 'playing'}
+            onOpen={() => openOverlay('player')}
+            onToggle={onToggle}
+          />
+        ) : null}
+
+        <TabBar active={tab} onChange={setTab} />
+
+        {overlay ? (
+          <Sheet
+            visible={sheetVisible}
+            onClosed={() => {
+              setOverlay(null);
+              setDataRev(value => value + 1);
+            }}>
+            {overlay === 'player' ? (
+              <PlayerScreen
+                {...common}
+                onNext={onNext}
+                onPrevious={onPrevious}
+                onSeek={onSeek}
+                onLyrics={() => openOverlay('lyrics')}
+                onQueue={() => openOverlay('queue')}
+                onClose={closeOverlay}
+              />
+            ) : null}
+            {overlay === 'lyrics' ? (
+              <LyricsScreen {...common} onClose={() => openOverlay('player')} />
+            ) : null}
+            {overlay === 'queue' ? (
+              <QueueScreen {...common} onClose={closeOverlay} />
+            ) : null}
+            {overlay === 'playlist' && playlistId ? (
+              <PlaylistScreen
+                {...common}
+                playlistId={playlistId}
+                onPlay={onPlay}
+                onClose={closeOverlay}
+              />
+            ) : null}
+            {overlay === 'artist' && artistId ? (
+              <ArtistScreen
+                {...common}
+                artistId={artistId}
+                onPlay={onPlay}
+                onClose={closeOverlay}
+                onOpenAlbum={id => {
+                  setAlbumId(id);
+                  openOverlay('album');
+                }}
+              />
+            ) : null}
+            {overlay === 'album' && albumId ? (
+              <AlbumScreen
+                {...common}
+                albumId={albumId}
+                onPlay={onPlay}
+                onClose={closeOverlay}
+              />
+            ) : null}
+            {overlay === 'import' ? <ImportScreen onDone={closeOverlay} /> : null}
+          </Sheet>
+        ) : null}
+
+        {toast ? (
+          <View style={styles.note} pointerEvents="none">
+            <Text style={styles.noteText}>{toast}</Text>
+          </View>
+        ) : null}
+
+        <TrackMenu
+          track={menuTrack}
+          onClose={() => setMenuTrack(null)}
+          onNote={note}
+          onOpenArtist={id => {
+            setArtistId(id);
+            openOverlay('artist');
+          }}
+          onOpenAlbum={id => {
+            setAlbumId(id);
+            openOverlay('album');
+          }}
+        />
+      </View>
+        </TrackActionsProvider>
+      </LikesProvider>
+    </ProgressContext.Provider>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: color.bg },
+  content: { flex: 1 },
+  tabPane: { flex: 1 },
+  note: {
+    position: 'absolute',
+    left: space.lg,
+    right: space.lg,
+    bottom: 96,
+    alignItems: 'center',
+  },
+  noteText: {
+    ...type.caption,
+    color: color.ink,
+    backgroundColor: color.surfaceHigh,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    overflow: 'hidden',
+  },
+  hidden: { display: 'none' },
+
+  splash: {
+    flex: 1,
+    backgroundColor: color.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.lg,
+  },
+  splashMark: { ...type.display, color: color.ink },
+
+  boot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+    paddingVertical: space.sm,
+  },
+  bootText: { ...type.caption, color: color.inkDim },
+
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    marginHorizontal: space.lg,
+    marginTop: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: color.dangerWash,
+  },
+  bannerText: { ...type.caption, color: color.danger, flex: 1 },
+  bannerDismiss: { ...type.caption, color: color.danger, fontWeight: '700' },
+
+  fatalScreen: {
+    flex: 1,
+    backgroundColor: color.bg,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+    padding: space.xl,
+    gap: space.sm,
+  },
+  fatalIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.dangerWash,
+    marginBottom: space.sm,
+  },
+  fatalTitle: { ...type.title, color: color.ink },
+  fatalBody: { ...type.body, color: color.inkMuted },
+});

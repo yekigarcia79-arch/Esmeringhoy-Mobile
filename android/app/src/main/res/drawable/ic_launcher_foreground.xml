@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome mark: a play triangle inside a ring, matching the desktop icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E8E9EC"
+        android:strokeWidth="3"
+        android:pathData="M54,26a28,28 0 1,0 0.1,0z" />
+
+    <path
+        android:fillColor="#E8E9EC"
+        android:pathData="M47,42 L68,54 L47,66 Z" />
+</vector>
