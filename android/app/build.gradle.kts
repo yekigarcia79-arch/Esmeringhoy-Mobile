@@ -25,8 +25,10 @@ android {
         versionName = "1.0.0"
 
         ndk {
-            // arm64 covers phones; x86_64 is kept for emulators.
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // Every phone from Android 8 up, 64-bit or not: cheap handsets are
+            // still shipped 32-bit, and an APK without their ABI is refused
+            // with "package appears to be invalid". x86_64 is for emulators.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
 
         externalNativeBuild {
