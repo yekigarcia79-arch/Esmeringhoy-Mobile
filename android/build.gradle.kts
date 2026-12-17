@@ -11,4 +11,4 @@ plugins {
 extra["compileSdkVersion"] = 35
 extra["targetSdkVersion"] = 35
 extra["buildToolsVersion"] = "35.0.0"
-extra["minSdkVersion"] = 35
+extra["minSdkVersion"] = 26

@@ -360,6 +360,9 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         // stays as the fallback for a server that has no /api/stream-url yet.
         var direct = fetchStreamUrl(videoId)
         var refreshes = 0
+        // Known from the first content-range and used to tell a finished file
+        // from one that stopped because a request was refused.
+        var totalBytes = -1L
         try {
             java.io.FileOutputStream(part, true).use { out ->
                 while (true) {
@@ -419,13 +422,11 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                             out.flush()
                             offset += bytes.size
                             failures = 0
-                            if (response.code == 200) {
-                                done = true
-                                return@use
-                            }
-                            val total = response.header("content-range")
+                            val cr = response.header("content-range")
                                 ?.substringAfterLast('/')?.toLongOrNull() ?: -1L
-                            if (total > 0 && offset >= total) done = true
+                            if (cr > 0) totalBytes = cr
+                            if (response.code == 200) totalBytes = offset
+                            if (totalBytes > 0 && offset >= totalBytes) done = true
                             else if (bytes.size < CHUNK_BYTES) done = true
                         }
                     } catch (error: Throwable) {
@@ -444,8 +445,11 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                             return false
                         }
                     }
-                    if (done) return true
-                    if (stop) return offset > 0
+                    if (done) return totalBytes <= 0 || offset >= totalBytes
+                    // A part file is only worth keeping when it is the whole
+                    // track; half a song plays until it runs out and cannot be
+                    // resumed, because the player would call it complete.
+                    if (stop) return totalBytes > 0 && offset >= totalBytes
                     // Anything else is "keep going": a chunk that filled but
                     // did not end the file leaves more to fetch.
 

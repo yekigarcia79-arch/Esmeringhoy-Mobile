@@ -17,13 +17,15 @@ android {
 
     defaultConfig {
         applicationId = "dev.esmeringhoy.mobile"
-        minSdk = 35            // Android 15 — project floor
+        // Android 8.0 (API 26). Nothing here needs 15: Media3 asks for 21,
+        // React Native for 24, and every 35-only API is behind a runtime check.
+        minSdk = 26
         targetSdk = 35         // raised to 36 once AGP/RN are bumped (see shared/BUILD.md)
         versionCode = 1
         versionName = "1.0.0"
 
         ndk {
-            // arm64 covers every Android 15 device; x86_64 is kept for emulators.
+            // arm64 covers phones; x86_64 is kept for emulators.
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
 
