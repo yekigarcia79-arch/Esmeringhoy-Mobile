@@ -32,14 +32,18 @@ function useServerSide(trackId: string | undefined): {
   lines: Lyric[];
   shuffle: boolean;
   repeat: number;
+  refresh: () => void;
 } {
   const [lines, setLines] = useState<Lyric[]>([]);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(0);
+  const pullRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     let alive = true;
     setLines([]);
+    // Short poll after a command so the icon settles on what the server did,
+    // without waiting for the slow background poll.
     const pull = async () => {
       const res = await content.state();
       if (!alive || !res.ok) return;
@@ -49,6 +53,7 @@ function useServerSide(trackId: string | undefined): {
       const mode = res.data?.repeat;
       setRepeat(typeof mode === 'number' ? mode : mode === true ? 1 : 0);
     };
+    pullRef.current = () => void pull();
     void pull();
     const timer = setInterval(() => void pull(), 4000);
     return () => {
@@ -57,7 +62,7 @@ function useServerSide(trackId: string | undefined): {
     };
   }, [trackId]);
 
-  return { lines, shuffle, repeat };
+  return { lines, shuffle, repeat, refresh: () => pullRef.current() };
 }
 
 export function PlayerScreen({
@@ -83,7 +88,44 @@ export function PlayerScreen({
   const { pos, duration } = useProgress();
   const track = now.track;
   const playing = now.state === 'playing';
-  const { lines, shuffle, repeat } = useServerSide(track?.videoId);
+  const { lines, shuffle, repeat, refresh } = useServerSide(track?.videoId);
+
+  // Commands go to the server, whose answer arrives a beat later than the tap.
+  // The icon flips immediately and a label says what changed, then the server's
+  // own state is read back so the two cannot drift apart.
+  const [shuffleOn, setShuffleOn] = useState(false);
+  const [repeatMode, setRepeatMode] = useState(0);
+  const [note, setNote] = useState<string | null>(null);
+  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setShuffleOn(shuffle);
+    setRepeatMode(repeat);
+  }, [shuffle, repeat]);
+
+  const say = useCallback((text: string) => {
+    setNote(text);
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setNote(null), 1600);
+  }, []);
+
+  const toggleShuffle = useCallback(async () => {
+    const next = !shuffleOn;
+    setShuffleOn(next);
+    say(next ? 'Shuffle on' : 'Shuffle off');
+    const res = await player.shuffle();
+    if (!res.ok) say(res.error ?? 'Could not change shuffle');
+    setTimeout(refresh, 600);
+  }, [refresh, say, shuffleOn]);
+
+  const cycleRepeat = useCallback(async () => {
+    const next = (repeatMode + 1) % 3;
+    setRepeatMode(next);
+    say(['Repeat off', 'Repeat all', 'Repeat one'][next] ?? 'Repeat off');
+    const res = await player.repeat();
+    if (!res.ok) say(res.error ?? 'Could not change repeat');
+    setTimeout(refresh, 600);
+  }, [refresh, repeatMode, say]);
 
   const compact = height < 700;
   const [artStep, setArtStep] = useState(0);
@@ -226,15 +268,21 @@ export function PlayerScreen({
           <Text style={styles.time}>{duration > 0 ? formatTime(duration) : '--:--'}</Text>
         </View>
 
+        {note ? (
+          <View style={styles.notePill} pointerEvents="none">
+            <Text style={styles.noteText}>{note}</Text>
+          </View>
+        ) : null}
+
         <View style={styles.controls}>
           <Press
-            onPress={() => void player.shuffle()}
+            onPress={() => void toggleShuffle()}
             hitSlop={10}
             accessibilityRole="button"
-            accessibilityLabel="Shuffle"
-            accessibilityState={{ selected: shuffle }}
+            accessibilityLabel={shuffleOn ? 'Shuffle on' : 'Shuffle off'}
+            accessibilityState={{ selected: shuffleOn }}
             style={styles.side}>
-            <Icon name="shuffle" size={22} tint={shuffle ? color.ink : color.inkDim} />
+            <Icon name="shuffle" size={22} tint={shuffleOn ? color.ink : 'rgba(255,255,255,0.45)'} />
           </Press>
           <Press
             onPress={onPrevious}
@@ -262,14 +310,14 @@ export function PlayerScreen({
             <Icon name="skip-forward" size={30} tint={color.ink} />
           </Press>
           <Press
-            onPress={() => void player.repeat()}
+            onPress={() => void cycleRepeat()}
             hitSlop={10}
             accessibilityRole="button"
-            accessibilityLabel={`Repeat ${['off', 'all', 'one'][repeat] ?? 'off'}`}
-            accessibilityState={{ selected: repeat > 0 }}
+            accessibilityLabel={`Repeat ${['off', 'all', 'one'][repeatMode] ?? 'off'}`}
+            accessibilityState={{ selected: repeatMode > 0 }}
             style={styles.side}>
-            <Icon name="repeat" size={22} tint={repeat > 0 ? color.ink : color.inkDim} />
-            {repeat === 2 ? <View style={styles.repeatOnce} /> : null}
+            <Icon name="repeat" size={22} tint={repeatMode > 0 ? color.ink : 'rgba(255,255,255,0.45)'} />
+            {repeatMode === 2 ? <View style={styles.repeatOnce} /> : null}
           </Press>
         </View>
 
@@ -459,6 +507,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  notePill: {
+    alignSelf: 'center',
+    marginTop: space.sm,
+    paddingHorizontal: space.md,
+    height: 30,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noteText: { color: '#fff', fontSize: 12, fontWeight: '600', letterSpacing: 0.3 },
   repeatOnce: {
     position: 'absolute',
     bottom: 8,
