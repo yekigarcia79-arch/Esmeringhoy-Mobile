@@ -23,6 +23,12 @@ export interface User {
   [key: string]: unknown;
 }
 
+/** What the activation link reports back once the app opens it. */
+export type ActivationResult = {
+  status: 'activated' | 'expired' | 'used' | 'invalid' | 'unreachable';
+  email?: string;
+};
+
 export interface Track {
   videoId: string;
   title: string;
@@ -104,6 +110,11 @@ export interface AppSnapshot {
   searches?: string[];
   jump?: Track[];
   countryName?: string;
+  /** Artists this account follows — the same list the gate waits on. */
+  artists?: string[];
+  selectedArtists?: string[];
+  /** True while the account follows nobody: the app opens on the picker. */
+  artistGate?: boolean;
   lyrics?: Lyrics;
   lyricsPending?: boolean;
   [key: string]: unknown;
@@ -131,31 +142,66 @@ export async function setSessionToken(next: string | null): Promise<void> {
   await engineModule()?.setToken(next);
 }
 
+// Every request names the app: the edge in front of the API resets connections
+// carrying React Native's default okhttp agent, and `x-esm-client` marks the
+// caller as native so the browser-only Turnstile gate is skipped
+// (functions/_lib/turnstile.js in the site repo).
+const CLIENT_HEADERS: Record<string, string> = {
+  accept: 'application/json',
+  'user-agent': 'Esmeringhoy-Android/1.0',
+  'x-esm-client': 'android/1.0.0',
+};
+
+// React Native reports a failed fetch as `TypeError: Network request failed`,
+// which is internal wording, not something to put on screen. Callers render
+// `error` verbatim, so the sentence is written for a person here, once.
+const OFFLINE = 'No connection to Esmeringhoy. Check your network and try again.';
+
+// What React Native's fetch throws when the request never completed: the
+// platform wording, not a server answer.
+const NETWORK_FAILURE = /network request failed|failed to fetch|network error|aborted/i;
+
+// React Native's own HTTP client is built with every timeout disabled, so a
+// stalled connection never fails and never retries. Each attempt gets its own
+// ceiling here; what it really buys is a hung request turning into an attempt
+// the retry loop can make again.
+const ATTEMPT_TIMEOUT_MS = 15000;
+
+/**
+ * Turns anything thrown on the way to a request into a line worth showing.
+ * A network drop reads as a dropped connection; anything else keeps its own
+ * message, minus the JavaScript type name in front of it.
+ */
+export function readableError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  if (NETWORK_FAILURE.test(text)) return OFFLINE;
+  return text.replace(/^TypeError:\s*/i, '').trim() || 'Something went wrong. Try again.';
+}
+
+// React Native ships a partial URL polyfill, so the query string of a redirect
+// target is read by hand instead of through searchParams.
+function queryValue(url: string, key: string): string | null {
+  const match = new RegExp(`[?&]${key}=([^&#]*)`).exec(url);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
 async function once<T>(
   method: string,
   path: string,
   body?: unknown,
 ): Promise<ApiResult<T>> {
-  const headers: Record<string, string> = {
-    accept: 'application/json',
-    // React Native's default agent is "okhttp/4.x", and the edge in front of
-    // the API resets connections carrying it, which surfaced as
-    // "Network request failed" on every read. Naming the app fixes that and
-    // matches what the native engine already sends.
-    'user-agent': 'Esmeringhoy-Android/1.0',
-    // Marks the native client. The API treats this as an already-verified
-    // caller and skips the browser-only Turnstile gate
-    // (functions/_lib/turnstile.js in the site repo).
-    'x-esm-client': 'android/1.0.0',
-  };
+  const headers: Record<string, string> = { ...CLIENT_HEADERS };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
 
+  const controller = new AbortController();
+  const ceiling = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
   try {
     const response = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
     });
     const text = await response.text();
     let data: unknown = null;
@@ -172,7 +218,9 @@ async function once<T>(
           : `HTTP ${response.status}`;
     return { ok: response.ok, status: response.status, data: data as T, error };
   } catch (error) {
-    return { ok: false, status: 0, data: null as T, error: String(error) };
+    return { ok: false, status: 0, data: null as T, error: readableError(error) };
+  } finally {
+    clearTimeout(ceiling);
   }
 }
 
@@ -184,14 +232,25 @@ async function request<T>(
   path: string,
   body?: unknown,
 ): Promise<ApiResult<T>> {
-  const attempts = method === 'GET' ? 3 : 1;
-  let result: ApiResult<T> = { ok: false, status: 0, data: null as T, error: 'Network request failed' };
+  // A TLS handshake that gets reset — the common failure on this phone's link —
+  // never reaches the server, so an auth write can safely try again. Other
+  // writes stay single-shot: /api/cmd mutates player state, and a retry could
+  // apply the same queue change twice.
+  const attempts = method === 'GET' ? 3 : path.startsWith('/api/auth/') ? 3 : 1;
+  let result: ApiResult<T> = { ok: false, status: 0, data: null as T, error: OFFLINE };
   for (let attempt = 0; attempt < attempts; attempt++) {
     result = await once<T>(method, path, body);
     if (result.status !== 0) return result;
     if (attempt + 1 < attempts) {
-      await new Promise<void>(resolve => setTimeout(() => resolve(), 400 * (attempt + 1)));
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 300 * (attempt + 1)));
     }
+  }
+  if (result.status === 0 && method !== 'GET') {
+    // A dead link fails everything; an edge that drops one request still
+    // answers a cheap read. Naming the right one stops the message blaming the
+    // network for something the network did fine.
+    const probe = await once<{ ok?: boolean }>('GET', '/api/auth/config');
+    if (probe.status !== 0) return { ...result, error: 'The server dropped that request. Try again.' };
   }
   return result;
 }
@@ -204,7 +263,9 @@ export const auth = {
   config: () => get<{ turnstileRequired?: boolean; turnstileSiteKey?: string }>('/api/auth/config'),
 
   login: (username: string, password: string, turnstileToken?: string) =>
-    post<{ token?: string; user?: User }>('/api/auth/login', {
+    // `code: 'pending'` on a 403 means the password was right but the mailbox
+    // was never activated; `email` is the address the link went to.
+    post<{ token?: string; user?: User; error?: string; code?: string; email?: string }>('/api/auth/login', {
       username: username.trim(),
       password,
       token: true,
@@ -216,7 +277,20 @@ export const auth = {
     password: string,
     options: { email?: string; invite?: string; terms?: boolean; turnstileToken?: string } = {},
   ) =>
-    post<{ token?: string; user?: User }>('/api/auth/register', {
+    // A successful registration answers `{ pending: true, email, message }`
+    // with no token: the account exists but is locked until the emailed link
+    // is opened, so the client must not sign in here.
+    post<{
+      token?: string;
+      user?: User;
+      pending?: boolean;
+      email?: string;
+      message?: string;
+      warning?: string;
+      mailFailed?: boolean;
+      error?: string;
+      code?: string;
+    }>('/api/auth/register', {
       username: username.trim(),
       password,
       token: true,
@@ -225,6 +299,36 @@ export const auth = {
       ...(options.terms ? { terms: true } : {}),
       ...(options.turnstileToken ? { turnstileToken: options.turnstileToken } : {}),
     }),
+
+  resendActivation: (email: string) =>
+    post<{ ok?: boolean; message?: string; error?: string }>('/api/auth/activation/resend', {
+      email: email.trim(),
+    }),
+
+  /**
+   * Opens the token from the emailed link.
+   *
+   * The route is a browser navigation, so it answers with a redirect to the
+   * sign-in page and puts the outcome in that URL. React Native follows the
+   * redirect and exposes where it landed as `response.url`.
+   */
+  activate: async (token: string): Promise<ActivationResult> => {
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/auth/activate?token=${encodeURIComponent(token)}`,
+        { headers: CLIENT_HEADERS },
+      );
+      const landed = response.url || '';
+      const email = queryValue(landed, 'email') ?? undefined;
+      if (queryValue(landed, 'activated') === '1') return { status: 'activated', email };
+      const reason = queryValue(landed, 'activation');
+      if (reason === 'expired') return { status: 'expired', email };
+      if (reason === 'used') return { status: 'used', email };
+      return { status: reason === 'invalid' ? 'invalid' : 'unreachable', email };
+    } catch {
+      return { status: 'unreachable' };
+    }
+  },
 
   startEmail: (email: string, turnstileToken?: string) =>
     post<{ ok?: boolean }>('/api/auth/email/start', {

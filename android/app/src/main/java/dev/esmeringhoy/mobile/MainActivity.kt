@@ -28,6 +28,17 @@ class MainActivity : ReactActivity() {
     }
 
     /**
+     * The activity is launched with singleTask, so an activation link lands on
+     * the existing instance as a fresh intent. getIntent() keeps returning the
+     * original launch intent until it is replaced, and React Native's Linking
+     * reads that.
+     */
+    override fun onNewIntent(intent: Intent) {
+        setIntent(intent)
+        super.onNewIntent(intent)
+    }
+
+    /**
      * Android 13+ hides every notification — the playback notification
      * included — until POST_NOTIFICATIONS is granted at runtime. Declaring it
      * in the manifest is not enough.

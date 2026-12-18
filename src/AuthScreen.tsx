@@ -1,7 +1,7 @@
-import { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { auth, type User } from './services/api';
+import { auth, readableError, type User } from './services/api';
 import { saveSession } from './services/session';
 import { color, radius, space, type } from './theme/theme';
 import { Icon } from './components/Icon';
@@ -15,6 +15,18 @@ const MODES: Array<{ key: Mode; label: string }> = [
   { key: 'register', label: 'Register' },
   { key: 'email', label: 'Email code' },
 ];
+
+/**
+ * The activation link arrives two ways: the https URL from the email, which
+ * Verified App Links hands to the app instead of the browser, and the
+ * `esmeringhoy://activate` scheme used for testing. Both carry the token in
+ * the query string.
+ */
+function activationToken(url: string): string | null {
+  if (!url.includes('activate')) return null;
+  const found = /[?&]token=([^&#]+)/.exec(url);
+  return found ? decodeURIComponent(found[1]) : null;
+}
 
 /**
  * Sign-in. No captcha.
@@ -36,6 +48,13 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Set when the account exists but the mailbox is not activated yet. While it
+  // is set the form is replaced by the activation panel: signing in before the
+  // link is opened is refused by the server, so there is nothing to type.
+  const [pendingFor, setPendingFor] = useState<string | null>(null);
+  // Set when the emailed link opened inside the app: the account is live and
+  // the only thing left is to sign in with the password.
+  const [activated, setActivated] = useState<{ email?: string } | null>(null);
 
   const finish = useCallback(
     async (token: string | undefined, user: User | undefined) => {
@@ -45,6 +64,52 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
     [onSignedIn],
   );
 
+  // The activation link lands here instead of in a browser. The token is
+  // consumed by asking the API for it, and the redirect it follows says what
+  // happened, so the screen can name the outcome instead of guessing.
+  useEffect(() => {
+    let alive = true;
+
+    const open = async (url: string | null) => {
+      if (!url) return;
+      const token = activationToken(url);
+      if (!token) return;
+      setBusy(true);
+      setError(null);
+      setNotice(null);
+      setPendingFor(null);
+      const result = await auth.activate(token);
+      if (!alive) return;
+      setBusy(false);
+      if (result.email) setEmail(result.email);
+      if (result.status === 'activated') {
+        setMode('login');
+        setActivated({ email: result.email });
+        return;
+      }
+      if (result.status === 'used') {
+        setNotice('That link was already used. If the account is active, sign in below.');
+        return;
+      }
+      if (result.status === 'expired' || result.status === 'invalid') {
+        setError(
+          result.status === 'expired'
+            ? 'That activation link expired. Resend one from the Register tab.'
+            : 'That activation link is not valid. Resend one from the Register tab.',
+        );
+        return;
+      }
+      setError('Could not confirm the activation. Sign in — if it still asks for activation, open the link again.');
+    };
+
+    void Linking.getInitialURL().then(open);
+    const subscription = Linking.addEventListener('url', event => void open(event.url));
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
+  }, []);
+
   const submit = useCallback(async () => {
     setError(null);
     setNotice(null);
@@ -53,6 +118,12 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
       if (mode === 'login') {
         const res = await auth.login(username, password);
         if (!res.ok) {
+          if (res.data?.code === 'pending') {
+            setPendingFor(res.data.email ?? null);
+            setError(null);
+            setNotice('That account is not activated yet — open the link we emailed you.');
+            return;
+          }
           setError(res.error ?? 'Could not sign in.');
           return;
         }
@@ -61,13 +132,27 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
       }
 
       if (mode === 'register') {
+        const address = email.trim();
+        if (!address) {
+          setError('An email address is required: the account is activated through a link we mail there.');
+          return;
+        }
         const res = await auth.register(username, password, {
-          email: email || undefined,
+          email: address,
           invite: invite || undefined,
           terms: true,
         });
         if (!res.ok) {
           setError(res.error ?? 'Could not create the account.');
+          return;
+        }
+        // The server creates the row with status 'pending' and answers without
+        // a token on purpose. Treating that as a sign-in is what dropped
+        // people straight onto the home screen with a dead session.
+        if (res.data?.pending) {
+          setPendingFor(res.data.email ?? address);
+          setNotice(res.data.message ?? 'Check your inbox for the activation link.');
+          if (res.data.warning) setError(res.data.warning);
           return;
         }
         await finish(res.data?.token, res.data?.user);
@@ -90,11 +175,32 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
       }
       await finish(res.data?.token, res.data?.user);
     } catch (problem) {
-      setError(String(problem));
+      setError(readableError(problem));
     } finally {
       setBusy(false);
     }
   }, [code, email, finish, invite, mode, password, username]);
+
+  const resend = useCallback(async () => {
+    if (!pendingFor) {
+      setError('Enter the address you registered with, then resend.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await auth.resendActivation(pendingFor);
+      if (!res.ok) {
+        setError(res.error ?? 'Could not resend the link.');
+        return;
+      }
+      setNotice(res.data?.message ?? 'If that address still needs activating, a new link is on its way.');
+    } catch (problem) {
+      setError(readableError(problem));
+    } finally {
+      setBusy(false);
+    }
+  }, [pendingFor]);
 
   const title =
     mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account' : 'Sign in by email';
@@ -137,8 +243,28 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
         })}
       </View>
 
+      {activated ? (
+        <View style={styles.activatedCard}>
+          <Icon name="check" size={18} tint={color.success} />
+          <Text style={styles.pendingTitle}>Account activated</Text>
+          <Text style={styles.pendingBody}>
+            {activated.email ? `${activated.email} is confirmed. ` : 'Your mailbox is confirmed. '}
+            Sign in with the username and password you registered.
+          </Text>
+        </View>
+      ) : null}
+
       <View style={styles.form}>
-        {mode === 'email' ? (
+        {pendingFor !== null ? (
+          <View style={styles.pendingCard}>
+            <Icon name="inbox" size={18} tint={color.ink} />
+            <Text style={styles.pendingTitle}>Activate your account first</Text>
+            <Text style={styles.pendingBody}>
+              {pendingFor ? `We sent an activation link to ${pendingFor}. ` : 'We emailed you an activation link. '}
+              The account stays locked until that link is opened — signing in before then is refused.
+            </Text>
+          </View>
+        ) : mode === 'email' ? (
           <>
             <Field
               label="EMAIL"
@@ -169,7 +295,7 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
             {mode === 'register' ? (
               <>
                 <Field
-                  label="EMAIL (OPTIONAL)"
+                  label="EMAIL"
                   value={email}
                   onChangeText={setEmail}
                   keyboard="email-address"
@@ -201,24 +327,51 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: User | null) => 
         </View>
       ) : null}
 
-      <Press
-        onPress={() => void submit()}
-        disabled={busy}
-        scaleTo={0.99}
-        accessibilityRole="button"
-        accessibilityState={{ busy, disabled: busy }}
-        style={[styles.submit, busy && styles.submitBusy]}>
-        {busy ? <Spin small tint={color.onAccent} /> : null}
-        <Text style={styles.submitLabel}>
-          {busy
-            ? 'Working…'
-            : mode === 'email' && !code
-              ? 'Send code'
-              : mode === 'login'
-                ? 'Continue'
-                : 'Create account'}
-        </Text>
-      </Press>
+      {pendingFor !== null ? (
+        <>
+          <Press
+            onPress={() => void resend()}
+            disabled={busy}
+            scaleTo={0.99}
+            accessibilityRole="button"
+            accessibilityLabel="Resend activation link"
+            style={[styles.submit, busy && styles.submitBusy]}>
+            {busy ? <Spin small tint={color.onAccent} /> : null}
+            <Text style={styles.submitLabel}>{busy ? 'Sending…' : 'Resend activation link'}</Text>
+          </Press>
+          <Press
+            onPress={() => {
+              setPendingFor(null);
+              setError(null);
+              setNotice(null);
+            }}
+            scaleTo={0.99}
+            accessibilityRole="button"
+            accessibilityLabel="Back to sign in"
+            style={styles.secondary}>
+            <Text style={styles.secondaryLabel}>Back to sign in</Text>
+          </Press>
+        </>
+      ) : (
+        <Press
+          onPress={() => void submit()}
+          disabled={busy}
+          scaleTo={0.99}
+          accessibilityRole="button"
+          accessibilityState={{ busy, disabled: busy }}
+          style={[styles.submit, busy && styles.submitBusy]}>
+          {busy ? <Spin small tint={color.onAccent} /> : null}
+          <Text style={styles.submitLabel}>
+            {busy
+              ? 'Working…'
+              : mode === 'email' && !code
+                ? 'Send code'
+                : mode === 'login'
+                  ? 'Continue'
+                  : 'Create account'}
+          </Text>
+        </Press>
+      )}
 
       <Text style={styles.footnote}>
         Native builds skip the browser verification challenge. The web portal still shows it.
@@ -304,6 +457,32 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   submitBusy: { opacity: 0.85 },
+  pendingCard: {
+    gap: space.sm,
+    padding: space.lg,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.lineStrong,
+  },
+  pendingTitle: { ...type.headline, color: color.ink },
+  pendingBody: { ...type.small, color: color.inkMuted },
+  activatedCard: {
+    gap: space.sm,
+    marginTop: space.xl,
+    padding: space.lg,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.lineStrong,
+  },
+  secondary: {
+    marginTop: space.md,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryLabel: { ...type.small, color: color.inkMuted },
   submitLabel: { ...type.headline, color: color.onAccent },
 
   footnote: { ...type.caption, color: color.inkDim, marginTop: space.xl, textAlign: 'center' },

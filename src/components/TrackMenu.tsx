@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { cmd, content, playlistOps, type Playlist, type Track } from '../services/api';
+import { cmd, content, playlistOps, readableError, type Playlist, type Track } from '../services/api';
 import { addToQueue } from '../likes';
 import { color, motion, radius, space, type } from '../theme/theme';
 import { Artwork } from './Artwork';
@@ -82,7 +82,7 @@ export function TrackMenu({
         if (done === false) return;
         close();
       } catch (error) {
-        onNote(`${label} failed: ${String(error)}`);
+        onNote(`${label} failed: ${readableError(error)}`);
       } finally {
         setBusy(false);
       }

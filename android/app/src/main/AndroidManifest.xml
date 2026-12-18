@@ -25,6 +25,29 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- The activation link in the email points at the site, so tapping
+                 it has to land here rather than in a browser tab. Verified App
+                 Links do that: the site serves /.well-known/assetlinks.json
+                 with this package and signing certificate. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="esmeringhoy.pages.dev" />
+                <data android:pathPrefix="/api/auth/activate" />
+            </intent-filter>
+
+            <!-- Custom scheme: works without the verification file, and is how
+                 the same link can be tested from adb. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="esmeringhoy" />
+                <data android:host="activate" />
+            </intent-filter>
         </activity>
 
         <!-- Background playback. mediaPlayback is required from API 34 onwards

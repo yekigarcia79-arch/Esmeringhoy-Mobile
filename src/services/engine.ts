@@ -87,6 +87,7 @@ interface NativeEngine {
   setCacheLimit(gb: number): Promise<boolean>;
   clearCache(): Promise<number>;
   preloadTargets(tracksJson: string): Promise<void>;
+  warmUrls(tracksJson: string): Promise<void>;
   preloadStatus(): Promise<string>;
   importPlaylist(text: string, limit: number): Promise<string>;
   parseLyrics(lrc: string): Promise<string>;
@@ -178,6 +179,11 @@ export const engine = {
 
   async preloadTargets(tracks: Track[]): Promise<void> {
     await native?.preloadTargets(JSON.stringify(tracks));
+  },
+
+  /** Resolves stream URLs ahead of the tap for tracks already on screen. */
+  async warmUrls(tracks: Array<{ videoId: string }>): Promise<void> {
+    await native?.warmUrls(JSON.stringify(tracks));
   },
 
   async preloadStatus(): Promise<Array<{ videoId: string; status: string }>> {

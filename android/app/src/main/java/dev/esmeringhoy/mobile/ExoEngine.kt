@@ -20,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -68,6 +69,9 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
 
     @Volatile private var token: String? = null
     @Volatile private var visitorData: String? = null
+    // Signed CDN URLs, one resolve each and valid for hours: keeping them turns
+    // a repeat tap into a connect instead of a handshake with YouTube.
+    private val urls = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile private var streaming = false
     @Volatile private var streamRetries = 0
     @Volatile private var volume = 0.7f
@@ -206,6 +210,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                     streamRetries++
                     android.util.Log.w("ExoEngine", "stream retry $streamRetries for $id")
                     visitorData = null
+                    urls.remove(id)
                     stream(id)
                     return
                 }
@@ -258,13 +263,37 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         }
     }
 
-    /** Download first, play the file; fall back to streaming if that fails. */
+    /**
+     * A cached file plays instantly; anything else streams the moment its URL
+     * is known while the download fills the cache underneath. Waiting for a
+     * whole file before the first note is what made a tap feel slow.
+     */
     private fun prepareAndPlay(generation: Long, videoId: String) {
         if (generation != loadGeneration.get()) return
 
-        val file = ensureCached(generation, videoId)
-        if (generation != loadGeneration.get()) return
-        if (file != null) playFile(file) else stream(videoId)
+        val cached = File(tracksDir, "$videoId.m4a").takeIf { it.length() > 0 }
+        if (cached != null) {
+            playFile(cached)
+            return
+        }
+
+        stream(videoId)
+    }
+
+    /**
+     * Resolves signed URLs for tracks that are already on screen, so tapping
+     * one is a connect rather than a round trip to YouTube first.
+     */
+    fun warmUrls(tracksJson: String) {
+        io.execute {
+            val list = runCatching { JSONArray(tracksJson) }.getOrNull() ?: return@execute
+            for (index in 0 until minOf(list.length(), 8)) {
+                val id = list.optJSONObject(index)?.optString("videoId").orEmpty()
+                if (id.isEmpty() || urls.containsKey(id)) continue
+                if (File(tracksDir, "$id.m4a").length() > 0) continue
+                fetchStreamUrl(id)
+            }
+        }
     }
 
     /**
@@ -403,7 +432,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                                 // before giving the track up.
                                 if (refreshes < 12) {
                                     refreshes++
-                                    direct = fetchStreamUrl(videoId)
+                                    direct = fetchStreamUrl(videoId, fresh = true)
                                     retry = direct != null
                                 }
                                 stop = !retry
@@ -436,7 +465,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                         if (refreshes < 12) {
                             refreshes++
                             visitorData = null
-                            direct = fetchStreamUrl(videoId)
+                            direct = fetchStreamUrl(videoId, fresh = true)
                         }
                         if (failures >= 10) return false
                         try {
@@ -495,8 +524,13 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
      * from the handset's own connection produces a URL that serves the whole
      * file, which is why the download below can fetch every chunk.
      */
-    private fun fetchStreamUrl(videoId: String): String? =
-        resolveOnDevice(videoId) ?: resolveViaServer(videoId)
+    private fun fetchStreamUrl(videoId: String, fresh: Boolean = false): String? {
+        if (!fresh) urls[videoId]?.let { return it }
+        urls.remove(videoId)
+        val resolved = resolveOnDevice(videoId) ?: resolveViaServer(videoId)
+        if (resolved != null) urls[videoId] = resolved
+        return resolved
+    }
 
     private fun resolveOnDevice(videoId: String): String? {
         val vd = visitorData ?: obtainVisitorData()?.also { visitorData = it } ?: return null

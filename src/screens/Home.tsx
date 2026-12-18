@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { cmd, content, type Artist, type Catalog, type Track } from '../services/api';
+import { engine } from '../services/engine';
 import { useProgress } from '../playback';
 import { color, motion, radius, space, type } from '../theme/theme';
 import { Artwork } from '../components/Artwork';
@@ -76,11 +77,62 @@ export function HomeScreen({
     setAttempt(value => value + 1);
   }, []);
 
-  const trending = catalog?.trending ?? [];
+  // Who this account follows. Home is built from these names instead of the
+  // anonymous country chart: the app only ever shows the listener their own
+  // artists, the same list the player mixes from.
+  const [followed, setFollowed] = useState<string[]>([]);
 
-  // "Trending Now" is replaced by remixes built from the artist the listener
-  // is playing (or last played). The plain chart stays as the fallback for a
-  // fresh account that has nothing to personalise yet.
+  useEffect(() => {
+    let alive = true;
+    void content.state().then(res => {
+      if (!alive || !res.ok) return;
+      setFollowed(Array.isArray(res.data?.selectedArtists) ? res.data.selectedArtists : []);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Tracks from those artists, woven round-robin: one search each, then no two
+  // neighbours from the same artist — the shape the server's mix uses.
+  const [mix, setMix] = useState<Track[] | null>(null);
+
+  useEffect(() => {
+    if (!followed.length) {
+      setMix([]);
+      return undefined;
+    }
+    let alive = true;
+    void (async () => {
+      // Capped so a long follow list cannot fire dozens of reads on one screen.
+      const names = followed.slice(0, 8);
+      const each = names.length > 4 ? 2 : 4;
+      const lists = await Promise.all(
+        names.map(name =>
+          content
+            .search(name)
+            .then(res => (res.ok ? (res.data?.tracks ?? []).slice(0, each) : []))
+            .catch(() => [] as Track[]),
+        ),
+      );
+      if (!alive) return;
+      const woven: Track[] = [];
+      for (let row = 0; row < each; row++) {
+        for (const list of lists) {
+          const track = list[row];
+          if (track) woven.push(track);
+        }
+      }
+      setMix(woven);
+      // The URLs for these rows resolve now, so the tap only has to connect.
+      void engine.warmUrls(woven.slice(0, 6));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [followed]);
+
+  // Remixes are built from the artist the listener is playing (or last played).
   const [remixes, setRemixes] = useState<Track[] | null>(null);
   const [seed, setSeed] = useState<string | null>(null);
   const playingArtist = now.track?.artist ?? '';
@@ -126,12 +178,6 @@ export function HomeScreen({
         </Section>
       ) : null}
 
-      {!catalog && !failed ? (
-        <Section title="TRENDING NOW">
-          <TrackSkeletons count={5} />
-        </Section>
-      ) : null}
-
       {remixes && remixes.length > 0 ? (
         <Section title={`REMIXES · ${(seed ?? '').toUpperCase()}`}>
           <TrackList
@@ -141,14 +187,20 @@ export function HomeScreen({
             playing={now.state === 'playing'}
           />
         </Section>
-      ) : trending.length > 0 ? (
-        <Section title="TRENDING NOW">
-          <TrackList
-            tracks={trending.slice(0, 10)}
-            onPlay={onPlay}
-            currentId={now.track?.videoId}
-            playing={now.state === 'playing'}
-          />
+      ) : null}
+
+      {followed.length > 0 ? (
+        <Section title="YOUR MIX" action="Search" onAction={() => onSearch()}>
+          {mix === null ? (
+            <TrackSkeletons count={5} />
+          ) : mix.length > 0 ? (
+            <TrackList
+              tracks={mix}
+              onPlay={onPlay}
+              currentId={now.track?.videoId}
+              playing={now.state === 'playing'}
+            />
+          ) : null}
         </Section>
       ) : null}
 
@@ -199,8 +251,8 @@ function HeroCard({
           <Text style={styles.heroTitle} numberOfLines={1}>
             {track ? track.title : 'Your Mix'}
           </Text>
-          <Text style={styles.heroSub} numberOfLines={1}>
-            {track ? track.artist || '—' : 'Built from what you play'}
+          <Text style={styles.heroSub} numberOfLines={2}>
+            {track ? track.artist || '—' : 'Built from the artists you follow'}
           </Text>
         </View>
         <Press

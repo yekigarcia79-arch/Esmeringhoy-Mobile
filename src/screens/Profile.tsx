@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { readableError } from '../services/api';
 import { engine, formatBytes } from '../services/engine';
 import { color, radius, space, type } from '../theme/theme';
 import {
@@ -35,7 +36,7 @@ export function ProfileScreen({
         await action();
         setNote(null);
       } catch (error) {
-        setNote(String(error));
+        setNote(readableError(error));
       } finally {
         setBusy(null);
         onRefresh();

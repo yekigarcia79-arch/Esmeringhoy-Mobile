@@ -158,6 +158,12 @@ class EsmEngineModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun warmUrls(tracksJson: String, promise: Promise) {
+        exo?.warmUrls(tracksJson)
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun preloadTargets(tracksJson: String, promise: Promise) {
         engine?.preloadTargets(tracksJson)
         promise.resolve(null)

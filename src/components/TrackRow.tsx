@@ -155,12 +155,15 @@ export function ActionRow({
   sub,
   onPress,
   trailing,
+  thumb,
 }: {
   icon: IconName;
   title: string;
   sub?: string;
   onPress: () => void;
   trailing?: React.ReactNode;
+  /** Face instead of the glyph tile — used for the artist hit on Search. */
+  thumb?: string;
 }): React.JSX.Element {
   return (
     <View style={styles.row}>
@@ -169,9 +172,13 @@ export function ActionRow({
         accessibilityRole="button"
         accessibilityLabel={sub ? `${title}, ${sub}` : title}
         style={styles.rowMain}>
-        <View style={styles.iconTile}>
-          <Icon name={icon} size={18} tint={color.inkMuted} />
-        </View>
+        {thumb ? (
+          <Artwork uri={thumb} size={48} label={title} square={false} />
+        ) : (
+          <View style={styles.iconTile}>
+            <Icon name={icon} size={18} tint={color.inkMuted} />
+          </View>
+        )}
         <View style={styles.body}>
           <Text style={styles.title} numberOfLines={1}>
             {title}

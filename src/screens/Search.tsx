@@ -130,8 +130,10 @@ export function SearchScreen({
         <Section title="ARTIST">
           <ActionRow
             icon="user-round"
+            thumb={artistHit.thumb}
             title={artistHit.name}
-            sub="Artist"
+            sub="Artist · tap to open the profile"
+            trailing={<Icon name="chevron-right" size={16} tint={color.inkDim} />}
             onPress={() => {
               // The artist route wants a browseId, not a name. Without one,
               // fall back to searching the name — still useful.

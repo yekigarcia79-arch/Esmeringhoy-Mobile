@@ -3,6 +3,7 @@ import { BackHandler, StyleSheet, Text, View } from 'react-native';
 
 import { AuthScreen } from './AuthScreen';
 import { AlbumScreen } from './screens/Album';
+import { ArtistPicker } from './screens/ArtistPicker';
 import { ArtistScreen } from './screens/Artist';
 import { HomeScreen } from './screens/Home';
 import { ImportScreen } from './screens/Import';
@@ -14,7 +15,7 @@ import { ProfileScreen } from './screens/Profile';
 import { QueueScreen } from './screens/Queue';
 import { SearchScreen } from './screens/Search';
 import type { Now } from './screens/types';
-import { auth, cmd, type Track } from './services/api';
+import { auth, cmd, content, type Track } from './services/api';
 import { engine, eventPayload, type EngineSnapshot } from './services/engine';
 import { clearSession, loadSession } from './services/session';
 import { ProgressContext, type Progress } from './playback';
@@ -101,6 +102,9 @@ function Shell(): React.JSX.Element {
   const [fatal, setFatal] = useState<string | null>(null);
   const [user, setUser] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  // A new account has nobody followed, so the server puts it behind its artist
+  // gate. The tabs stay unmounted until that gate is answered.
+  const [gate, setGate] = useState<'checking' | 'open' | 'done'>('checking');
   const [tab, setTab] = useState<TabKey>('home');
   const [searchSeed, setSearchSeed] = useState<string | undefined>(undefined);
   const [playlistId, setPlaylistId] = useState<string | null>(null);
@@ -243,16 +247,10 @@ function Shell(): React.JSX.Element {
 
   const onPlay = useCallback(
     async (track: Track) => {
-      // Order matters: the server gates /api/stream on the track being in this
-      // device's player document. Loading the engine first gives a 403 and a
-      // "playback error", so the server is told first.
-      const accepted = await cmd('play', { track });
-      if (!accepted.ok) {
-        // Nothing to stream if the server did not register the track: /api/stream
-        // only serves what is already doc.current for this device.
-        setFatal(`server refused play (${accepted.status}): ${accepted.error ?? 'no detail'}`);
-        return;
-      }
+      // Two different jobs, neither waiting on the other: the server records
+      // what this device is playing, and the engine opens the audio from the
+      // CDN. Run together, the tap reaches sound a round trip sooner.
+      const accepted = cmd('play', { track });
       const loaded = await engine.load({
         videoId: track.videoId,
         title: track.title,
@@ -261,6 +259,13 @@ function Shell(): React.JSX.Element {
         duration: track.duration ?? 0,
         thumb: track.thumb ?? '',
       });
+      const result = await accepted;
+      if (!result.ok) {
+        // Nothing to stream if the server did not register the track: /api/stream
+        // only serves what is already doc.current for this device.
+        setFatal(`server refused play (${result.status}): ${result.error ?? 'no detail'}`);
+        return;
+      }
       if (!loaded) setFatal('engine could not open the stream');
       openOverlay('player');
       await refresh();
@@ -271,10 +276,44 @@ function Shell(): React.JSX.Element {
   const onSignOut = useCallback(async () => {
     await auth.logout().catch(() => undefined);
     await clearSession();
+    void engine.stop().catch(() => undefined);
+    setNow(EMPTY_NOW);
     setUser(null);
     setOverlay(null);
     setSheetVisible(false);
   }, []);
+
+  const onSignedIn = useCallback((signed: { username?: string } | null) => {
+    // The token just changed, so everything on screen belongs to the account
+    // that left: stop its playback and let the screens remount under the new
+    // session instead of showing the previous listener's lists.
+    void engine.stop().catch(() => undefined);
+    setNow(EMPTY_NOW);
+    setTab('home');
+    setOverlay(null);
+    setSheetVisible(false);
+    setDataRev(value => value + 1);
+    setGate('checking');
+    setUser(signed?.username ?? 'signed-in');
+  }, []);
+
+  // Which account is signed in decides the gate: the server flags an account
+  // that follows nobody. A failed check lets the app through — the login is
+  // still valid, and blocking on a network hiccup would strand the listener.
+  useEffect(() => {
+    if (!user) {
+      setGate('done');
+      return undefined;
+    }
+    let alive = true;
+    setGate('checking');
+    void content.state().then(res => {
+      if (alive) setGate(res.ok && res.data?.artistGate === true ? 'open' : 'done');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [user]);
 
   const closeOverlay = useCallback(() => setSheetVisible(false), []);
 
@@ -385,14 +424,31 @@ function Shell(): React.JSX.Element {
   if (!user) {
     return (
       <View style={styles.root}>
-        <AuthScreen onSignedIn={signed => setUser(signed?.username ?? 'signed-in')} />
+        <AuthScreen onSignedIn={onSignedIn} />
+      </View>
+    );
+  }
+
+  if (gate === 'checking') {
+    return (
+      <View style={styles.splash}>
+        <Text style={styles.splashMark}>Esmeringhoy</Text>
+        <Spin tint={color.inkMuted} />
+      </View>
+    );
+  }
+
+  if (gate === 'open') {
+    return (
+      <View style={styles.root}>
+        <ArtistPicker onDone={() => setGate('done')} onSignOut={() => void onSignOut()} />
       </View>
     );
   }
 
   return (
     <ProgressContext.Provider value={progress}>
-      <LikesProvider>
+      <LikesProvider key={user}>
         <TrackActionsProvider openMenu={openMenu}>
       <View style={styles.root}>
         {!ready && !fatal ? (

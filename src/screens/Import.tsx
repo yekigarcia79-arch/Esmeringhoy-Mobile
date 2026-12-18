@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { importOps, playlistOps, type Track } from '../services/api';
+import { importOps, playlistOps, readableError, type Track } from '../services/api';
 import { color, radius, space, type } from '../theme/theme';
 import { Button, SheetHeader } from '../components/Primitives';
 
@@ -78,7 +78,7 @@ export function ImportScreen({ onDone }: { onDone: () => void }): React.JSX.Elem
       setResult({ name, count: tracks.length });
       setUrl('');
     } catch (problem) {
-      setError(String(problem));
+      setError(readableError(problem));
     } finally {
       setBusy(false);
     }
