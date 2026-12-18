@@ -73,6 +73,11 @@ class MainActivity : ReactActivity() {
 
     override fun onDestroy() {
         if (isFinishing) {
+            // Closing the app closes the sound with it. The service is only the
+            // notification; the audio lives in the engine, so stopping the
+            // service alone left the track playing with nothing on screen.
+            EsmEngineHolder.exo?.stop()
+            EsmEngineHolder.engine?.stop()
             stopService(Intent(this, PlaybackService::class.java))
         }
         super.onDestroy()

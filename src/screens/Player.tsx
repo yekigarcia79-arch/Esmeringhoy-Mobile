@@ -123,40 +123,37 @@ export function PlayerScreen({
   const scroll = useRef<ScrollView>(null);
   const scrollY = useRef(new Animated.Value(0)).current;
 
+  // The lyric card is a tooltip, not a second screen: one short scroll lifts
+  // it over the player, which stays exactly where it is. Its measured height
+  // is the whole scroll range, so the snap always lands on "shown" or "hidden".
+  const [cardHeight, setCardHeight] = useState(220);
+  const reveal = cardHeight + 24;
+
   const goToLyrics = useCallback(() => {
-    scroll.current?.scrollTo({ y: pageHeight, animated: true });
-  }, [pageHeight]);
+    scroll.current?.scrollTo({ y: reveal, animated: true });
+  }, [reveal]);
 
-  const goToPlayer = useCallback(() => {
-    scroll.current?.scrollTo({ y: 0, animated: true });
-  }, []);
-
-  // Everything below is a function of the scroll position, so the two pages
-  // hand over to each other instead of cutting: the player lifts and fades as
-  // the lyric panel rises into place.
-  const playerFade = scrollY.interpolate({
-    inputRange: [0, pageHeight * 0.62],
-    outputRange: [1, 0],
+  // The card is pinned to the bottom of the player and slides up by the scroll
+  // offset, so its own height never has to match the scroll range: a long
+  // lyric grows the card upward instead of pushing it off the screen.
+  const cardSlide = scrollY.interpolate({
+    inputRange: [0, reveal],
+    outputRange: [cardHeight + 48, 0],
     extrapolate: 'clamp',
   });
-  const playerLift = scrollY.interpolate({
-    inputRange: [0, pageHeight],
-    outputRange: [0, -pageHeight * 0.1],
-    extrapolate: 'clamp',
-  });
-  const lyricsFade = scrollY.interpolate({
-    inputRange: [pageHeight * 0.38, pageHeight * 0.86],
+  const cardFade = scrollY.interpolate({
+    inputRange: [0, reveal * 0.45],
     outputRange: [0, 1],
     extrapolate: 'clamp',
   });
-  const lyricsLift = scrollY.interpolate({
-    inputRange: [pageHeight * 0.38, pageHeight],
-    outputRange: [64, 0],
+  const playerDim = scrollY.interpolate({
+    inputRange: [0, reveal],
+    outputRange: [1, 0.55],
     extrapolate: 'clamp',
   });
   const artScale = scrollY.interpolate({
-    inputRange: [0, pageHeight],
-    outputRange: [1, 1.07],
+    inputRange: [0, reveal],
+    outputRange: [1, 1.03],
     extrapolate: 'clamp',
   });
 
@@ -167,11 +164,12 @@ export function PlayerScreen({
   const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.2 ? index : best), -1);
   const line = active >= 0 ? lines[active]?.text ?? '' : '';
 
-  // The panel reads like a lyric sheet: two lines behind the voice, two ahead.
-  const panelStart = Math.max(0, active - 2);
-  const panelLines = lines
-    .slice(panelStart, panelStart + 5)
-    .map((entry, index) => ({ index: panelStart + index, text: entry.text ?? '' }))
+  // Three lines, the way the reference card reads: the one before the voice,
+  // the voice itself, the one after.
+  const cardStart = Math.max(0, active - 1);
+  const cardLines = lines
+    .slice(cardStart, cardStart + 3)
+    .map((entry, index) => ({ index: cardStart + index, text: entry.text ?? '' }))
     .filter(entry => entry.text);
 
   // The artwork slides in with the sheet instead of appearing already there.
@@ -283,8 +281,8 @@ export function PlayerScreen({
       <Animated.ScrollView
         ref={scroll}
         style={StyleSheet.absoluteFill}
-        contentContainerStyle={{ height: pageHeight * 2 }}
-        snapToInterval={pageHeight}
+        contentContainerStyle={{ height: pageHeight + reveal }}
+        snapToInterval={reveal}
         snapToAlignment="start"
         decelerationRate="fast"
         disableIntervalMomentum
@@ -295,14 +293,18 @@ export function PlayerScreen({
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
           useNativeDriver: true,
         })}>
-        {/* ---------------------------------------------------------- player */}
+        {/* ---------------------------------------------------------- player
+            The page is counter-translated by the scroll offset, so the player
+            holds still while the card slides over it. */}
         <Animated.View
           style={[
             styles.page,
             { height: pageHeight },
-            { opacity: playerFade },
-            reducedMotion ? null : { transform: [{ translateY: playerLift }] },
+            { transform: [{ translateY: scrollY }] },
           ]}>
+          {/* The dim belongs to the player's content, not to the page: the
+              card sits in the same page and has to stay fully lit. */}
+          <Animated.View style={[styles.pageFill, { opacity: playerDim }]}>
           <View style={styles.topBar}>
             <Press
               onPress={onClose}
@@ -313,14 +315,9 @@ export function PlayerScreen({
               <Icon name="chevron-down" size={22} tint={color.ink} />
             </Press>
             <Text style={styles.topTitle}>NOW PLAYING</Text>
-            <Press
-              onPress={onLyrics}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Open lyrics"
-              style={styles.topButton}>
-              <Icon name="mic-vocal" size={18} tint={color.ink} />
-            </Press>
+            {/* Empty on purpose: it holds the title in the middle now that the
+                mic is gone — the lyrics live in the card below. */}
+            <View style={styles.topSpacer} />
           </View>
 
           <View style={[styles.middle, compact && styles.middleCompact]}>
@@ -485,75 +482,63 @@ export function PlayerScreen({
               <Icon name="arrow-down" size={15} tint="rgba(255,255,255,0.7)" />
             </Press>
           </View>
-        </Animated.View>
+          </Animated.View>
 
-        {/* ---------------------------------------------------------- lyrics */}
-        <Animated.View
-          style={[
-            styles.page,
-            { height: pageHeight },
-            { opacity: lyricsFade },
-            reducedMotion ? null : { transform: [{ translateY: lyricsLift }] },
-          ]}>
-          <Press
-            onPress={onLyrics}
-            accessibilityRole="button"
-            accessibilityLabel="Open the full lyric screen"
-            style={[styles.panel, { height: pageHeight - space.md }]}>
+          {/* -------------------------------------------------------- lyrics
+              A card, not a screen: it rises over the bottom of the player the
+              way the reference does, and the player above it stays readable. */}
+          <Animated.View
+            onLayout={event => setCardHeight(Math.round(event.nativeEvent.layout.height))}
+            style={[styles.cardWrap, { opacity: cardFade, transform: [{ translateY: cardSlide }] }]}>
             <Press
-              onPress={goToPlayer}
-              hitSlop={14}
+              onPress={onLyrics}
               accessibilityRole="button"
-              accessibilityLabel="Back to the player"
-              style={styles.grabberHit}>
-              <View style={styles.grabber} />
-            </Press>
-
-            <View style={styles.panelHead}>
-              <Text style={styles.panelTitle}>Lyrics</Text>
-              <View style={styles.panelActions}>
-                <Press
-                  onPress={() => void share()}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel="Share this track"
-                  style={styles.panelButton}>
-                  <Icon name="share" size={19} tint={color.ink} />
-                </Press>
-                <Press
-                  onPress={onLyrics}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel="Expand lyrics"
-                  style={styles.panelButton}>
-                  <Icon name="expand" size={19} tint={color.ink} />
-                </Press>
+              accessibilityLabel="Open the full lyric screen"
+              style={styles.card}>
+              <View style={styles.cardHead}>
+                <Text style={styles.cardTitle}>Lyrics</Text>
+                <View style={styles.cardActions}>
+                  <Press
+                    onPress={() => void share()}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel="Share this track"
+                    style={styles.cardButton}>
+                    <Icon name="share" size={17} tint={color.ink} />
+                  </Press>
+                  <Press
+                    onPress={onLyrics}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel="Expand lyrics"
+                    style={styles.cardButton}>
+                    <Icon name="expand" size={17} tint={color.ink} />
+                  </Press>
+                </View>
               </View>
-            </View>
 
-            <View style={styles.panelBody}>
-              {panelLines.length > 0 ? (
-                panelLines.map(entry => (
-                  <Text
-                    key={`${entry.index}-${entry.text}`}
-                    numberOfLines={2}
-                    style={[
-                      styles.panelLine,
-                      entry.index === active && styles.panelLineActive,
-                      entry.index < active && styles.panelLinePast,
-                    ]}>
-                    {entry.text}
+              <View style={styles.cardBody}>
+                {cardLines.length > 0 ? (
+                  cardLines.map(entry => (
+                    <Text
+                      key={`${entry.index}-${entry.text}`}
+                      numberOfLines={2}
+                      style={[
+                        styles.cardLine,
+                        entry.index === active && styles.cardLineActive,
+                        entry.index < active && styles.cardLinePast,
+                      ]}>
+                      {entry.text}
+                    </Text>
+                  ))
+                ) : (
+                  <Text style={styles.cardEmpty}>
+                    {track ? 'No timed lyrics for this track' : 'Nothing playing'}
                   </Text>
-                ))
-              ) : (
-                <Text style={styles.panelEmpty}>
-                  {track ? 'No timed lyrics for this track' : 'Nothing playing'}
-                </Text>
-              )}
-            </View>
-
-            <Text style={styles.panelFoot}>Tap for the full lyric</Text>
-          </Press>
+                )}
+              </View>
+            </Press>
+          </Animated.View>
         </Animated.View>
       </Animated.ScrollView>
     </View>
@@ -595,6 +580,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   page: { width: '100%' },
+  pageFill: { flex: 1 },
 
   topBar: {
     marginTop: space.sm,
@@ -612,6 +598,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(0,0,0,0.35)',
   },
+  topSpacer: { width: 40, height: 40 },
   topTitle: { color: color.ink, fontSize: 12, fontWeight: '700', letterSpacing: 1.6 },
 
   middle: {
@@ -734,53 +721,30 @@ const styles = StyleSheet.create({
   },
   hintText: { color: 'rgba(255,255,255,0.75)', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
 
-  panel: {
-    marginTop: space.md,
-    backgroundColor: 'rgba(18,17,20,0.94)',
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    paddingBottom: space.xl,
-  },
-  grabberHit: { alignSelf: 'center', paddingTop: space.sm, paddingBottom: space.xs, paddingHorizontal: space.xl },
-  grabber: {
-    width: 44,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.32)',
-  },
-  panelHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  cardWrap: { position: 'absolute', left: 0, right: 0, bottom: 18, paddingHorizontal: 14 },
+  card: {
+    backgroundColor: '#1b1b1f',
+    borderRadius: radius.lg,
     paddingHorizontal: space.lg,
-    paddingTop: space.sm,
+    paddingTop: space.md,
+    paddingBottom: space.md,
   },
-  panelTitle: { color: color.ink, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 },
-  panelActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  panelButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+  cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  cardTitle: { color: color.ink, fontSize: 20, fontWeight: '800', letterSpacing: -0.2 },
+  cardActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  cardButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.09)',
   },
-  panelBody: {
-    flex: 1,
-    justifyContent: 'center',
-    paddingHorizontal: space.lg,
-    paddingVertical: space.lg,
-    gap: space.md,
-  },
-  panelLine: { color: 'rgba(255,255,255,0.5)', fontSize: 20, lineHeight: 27, fontWeight: '700' },
-  panelLinePast: { color: 'rgba(255,255,255,0.34)' },
-  panelLineActive: { color: '#fff', fontSize: 24, lineHeight: 32, fontWeight: '800' },
-  panelEmpty: { color: 'rgba(255,255,255,0.45)', fontSize: 16, fontWeight: '600' },
-  panelFoot: {
-    textAlign: 'center',
-    color: 'rgba(255,255,255,0.32)',
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.4,
-  },
+  // A fixed body height keeps the card — and so the scroll's snap distance —
+  // the same whether a lyric wraps to one row or two.
+  cardBody: { marginTop: space.sm, height: 156, justifyContent: 'center', gap: 6 },
+  cardLine: { color: 'rgba(255,255,255,0.45)', fontSize: 16, lineHeight: 22, fontWeight: '700' },
+  cardLinePast: { color: 'rgba(255,255,255,0.3)' },
+  cardLineActive: { color: '#fff', fontSize: 19, lineHeight: 26, fontWeight: '800' },
+  cardEmpty: { color: 'rgba(255,255,255,0.45)', fontSize: 15, fontWeight: '600' },
 });

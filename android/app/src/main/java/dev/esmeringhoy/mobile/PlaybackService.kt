@@ -170,7 +170,21 @@ class PlaybackService : Service() {
         session.isActive = false
         session.release()
         isRunning = false
+        // The service is going away because the task was removed or the
+        // notification's stop was pressed. The audio lives in the engine, not
+        // in the service, so it has to be taken down here or the track keeps
+        // playing with nothing on screen and no notification.
+        stopPlayback()
         super.onDestroy()
+
+        // Swiping the app away leaves no task behind, and with no task there is
+        // nothing to come back to: the process goes with it instead of sitting
+        // in the background. A service stopped while the app still has a task
+        // (playback ended, notification stop) leaves the process alone.
+        val manager = getSystemService(android.app.ActivityManager::class.java)
+        if (manager?.appTasks.isNullOrEmpty()) {
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
     }
 
     // ------------------------------------------------------------- events

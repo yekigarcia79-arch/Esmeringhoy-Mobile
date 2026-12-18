@@ -32,7 +32,10 @@ export function artworkLadder(uri?: string): string[] {
       '/',
     );
     if (base === path) return [uri];
-    return [`${base}maxresdefault.jpg`, `${base}sddefault.jpg`, `${base}hq720.jpg`, uri];
+    // 16:9 renditions only. sddefault and hqdefault are 4:3 files with the
+    // 16:9 frame letterboxed inside them, and on a full-screen backdrop those
+    // baked-in black bars read as a band across the top of the player.
+    return [`${base}maxresdefault.jpg`, `${base}hq720.jpg`, `${base}mqdefault.jpg`, uri];
   }
   if (/lh3\.googleusercontent\.com|lh4\.googleusercontent\.com|googleusercontent\.com/.test(uri)) {
     return [
