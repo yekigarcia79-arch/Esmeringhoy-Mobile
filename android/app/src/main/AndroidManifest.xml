@@ -37,6 +37,9 @@
                 <data android:scheme="https" />
                 <data android:host="esmeringhoy.pages.dev" />
                 <data android:pathPrefix="/api/auth/activate" />
+                <!-- Shared tracks travel as /track/<id>, and a tap on one has
+                     to land in the player rather than a browser tab. -->
+                <data android:pathPrefix="/track/" />
             </intent-filter>
 
             <!-- Custom scheme: works without the verification file, and is how
@@ -47,6 +50,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="esmeringhoy" />
                 <data android:host="activate" />
+            </intent-filter>
+
+            <!-- The share page offers this scheme as its fallback for phones
+                 where app links were never verified. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="esmeringhoy" />
+                <data android:host="track" />
             </intent-filter>
         </activity>
 

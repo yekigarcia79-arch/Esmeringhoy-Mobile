@@ -189,8 +189,9 @@ async function once<T>(
   method: string,
   path: string,
   body?: unknown,
+  extra?: Record<string, string>,
 ): Promise<ApiResult<T>> {
-  const headers: Record<string, string> = { ...CLIENT_HEADERS };
+  const headers: Record<string, string> = { ...CLIENT_HEADERS, ...extra };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
 
@@ -231,6 +232,7 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
+  extra?: Record<string, string>,
 ): Promise<ApiResult<T>> {
   // A TLS handshake that gets reset — the common failure on this phone's link —
   // never reaches the server, so an auth write can safely try again. Other
@@ -239,7 +241,7 @@ async function request<T>(
   const attempts = method === 'GET' ? 3 : path.startsWith('/api/auth/') ? 3 : 1;
   let result: ApiResult<T> = { ok: false, status: 0, data: null as T, error: OFFLINE };
   for (let attempt = 0; attempt < attempts; attempt++) {
-    result = await once<T>(method, path, body);
+    result = await once<T>(method, path, body, extra);
     if (result.status !== 0) return result;
     if (attempt + 1 < attempts) {
       await new Promise<void>(resolve => setTimeout(() => resolve(), 300 * (attempt + 1)));
@@ -255,7 +257,7 @@ async function request<T>(
   return result;
 }
 
-const get = <T>(path: string) => request<T>('GET', path);
+const get = <T>(path: string, extra?: Record<string, string>) => request<T>('GET', path, undefined, extra);
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body);
 
 // ------------------------------------------------------------------- auth
@@ -379,6 +381,12 @@ export const content = {
       thumb?: string;
       tracks?: Track[];
     }>(`/api/album/${id}`),
+  // Public route: a shared link only carries the video id, so the title and
+  // picture behind it are fetched by id rather than by search.
+  // no-cache: React Native's HTTP cache keeps a response for its max-age, and
+  // a stale share card is a wrong picture for an hour.
+  track: (videoId: string) =>
+    get<{ track?: Track }>(`/api/track/${videoId}`, { 'cache-control': 'no-cache' }),
   importSpotify: (url: string) => post<ImportRows>('/api/import/spotify', { url }),
   importMatch: (rows: unknown) => post<{ tracks?: Track[] }>('/api/import/match', { rows }),
 };

@@ -13,6 +13,7 @@ import { content, player, type Track } from '../services/api';
 import { formatTime } from '../services/engine';
 import { useProgress } from '../playback';
 import { artworkLadder } from '../components/Artwork';
+import { shareUrl } from '../services/share';
 import { Icon } from '../components/Icon';
 import { Press } from '../components/Press';
 import { SeekBar } from '../components/SeekBar';
@@ -156,7 +157,7 @@ export function PlayerScreen({
   const share = useCallback(async () => {
     if (!track) return;
     await Share.share({
-      message: `${track.title} — ${track.artist ?? 'Esmeringhoy'}\nhttps://youtu.be/${track.videoId}`,
+      message: `${track.title} — ${track.artist ?? 'Esmeringhoy'}\n${shareUrl(track)}`,
     }).catch(() => undefined);
   }, [track]);
 
@@ -421,6 +422,9 @@ export function PlayerScreen({
 
 function ArtworkSquare({ uri, label }: { uri?: string; label?: string }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
+  // The row shows the rendition the backdrop settled on, so the URL changes
+  // as the ladder steps. A 404 on the first one must not condemn the next.
+  useEffect(() => setFailed(false), [uri]);
   const letter = (label ?? '?').trim().charAt(0).toUpperCase() || '?';
   return (
     <View style={styles.thumb}>

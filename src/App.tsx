@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Linking, StyleSheet, Text, View } from 'react-native';
 
 import { AuthScreen } from './AuthScreen';
 import { AlbumScreen } from './screens/Album';
@@ -18,6 +18,7 @@ import type { Now } from './screens/types';
 import { auth, cmd, content, type Track } from './services/api';
 import { engine, eventPayload, type EngineSnapshot } from './services/engine';
 import { clearSession, loadSession } from './services/session';
+import { trackIdFromUrl } from './services/share';
 import { ProgressContext, type Progress } from './playback';
 import { TabBar, type TabKey } from './components/TabBar';
 import { TrackMenu } from './components/TrackMenu';
@@ -246,7 +247,7 @@ function Shell(): React.JSX.Element {
   }, []);
 
   const onPlay = useCallback(
-    async (track: Track) => {
+    async (track: Track, options?: { retry?: boolean }) => {
       // Two different jobs, neither waiting on the other: the server records
       // what this device is playing, and the engine opens the audio from the
       // CDN. Run together, the tap reaches sound a round trip sooner.
@@ -259,7 +260,12 @@ function Shell(): React.JSX.Element {
         duration: track.duration ?? 0,
         thumb: track.thumb ?? '',
       });
-      const result = await accepted;
+      let result = await accepted;
+      // A link tap is a single deliberate request, so a lost answer is sent
+      // once more rather than reported as a refusal that never happened.
+      if (!result.ok && options?.retry && result.status === 0) {
+        result = await cmd('play', { track });
+      }
       if (!result.ok) {
         // Nothing to stream if the server did not register the track: /api/stream
         // only serves what is already doc.current for this device.
@@ -324,6 +330,39 @@ function Shell(): React.JSX.Element {
   }, []);
 
   const openMenu = useCallback((track: Track) => setMenuTrack(track), []);
+
+  // A shared link arrives as a URL — the verified app link, or the scheme the
+  // share page offers as a fallback. The id waits here until there is a
+  // session to play it in, so a link opened before signing in still lands.
+  const [sharedId, setSharedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const open = (url?: string | null) => {
+      const id = url ? trackIdFromUrl(url) : null;
+      if (id) setSharedId(id);
+    };
+    void Linking.getInitialURL().then(open).catch(() => undefined);
+    const subscription = Linking.addEventListener('url', event => open(event.url));
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!sharedId || !user || !ready) return undefined;
+    let alive = true;
+    // Cleared after the answer, not before: clearing it here would change the
+    // dependency and run the cleanup first, which cancels the very request
+    // that was just started.
+    void content.track(sharedId).then(result => {
+      if (!alive) return;
+      setSharedId(null);
+      const track = result.ok ? result.data?.track : null;
+      if (track) void onPlay(track, { retry: true });
+      else note('That shared track could not be opened.');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sharedId, user, ready, onPlay, note]);
 
   // Android's back gesture should unwind the app the way the UI does: close
   // the sheet first, then leave a tab for Home, and only then exit.
