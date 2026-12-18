@@ -26,3 +26,6 @@ core/build/
 .DS_Store
 Thumbs.db
 nul
+
+# Local signing backup — never committed, see SIGNING.md
+Esmeringhoy-signing/
