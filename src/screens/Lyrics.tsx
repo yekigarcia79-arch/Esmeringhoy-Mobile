@@ -88,34 +88,40 @@ export function LyricsScreen({
   const { pos } = useProgress();
   const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.15 ? index : best), -1);
 
-  // Karaoke fill is read off the playhead, not animated on a timer: the line's
-  // own span maps to 0…1, so the sweep is always exactly where the voice is and
-  // a line always reaches full white when it ends. An animation restarted by
-  // the 3-second lyrics poll is what made the highlight jump back and flicker.
+  // Karaoke fill, in two parts.
+  //
+  // The playhead arrives a few times a second, so easing toward each report is
+  // what made the highlight trail the voice: the sweep was always chasing a
+  // value that was already up to half a second old. Instead the playhead is
+  // extrapolated locally — last known position plus the time since it arrived,
+  // while playing — and the fill is set from that clock every 70 ms. No easing
+  // lag, no waits between reports.
   const fill = useRef(new Animated.Value(0)).current;
+  const sync = useRef({ pos, at: Date.now() });
+  const span = useRef({ start: 0, end: 1 });
+
+  useEffect(() => {
+    sync.current = { pos, at: Date.now() };
+  }, [pos]);
+
   const lineStart = active >= 0 ? at(lines[active]) : 0;
   const lineEnd =
     active >= 0 ? (active + 1 < lines.length ? at(lines[active + 1]) : lineStart + 4) : 0;
-  const ratio = active < 0 ? 0 : Math.min(1, Math.max(0, (pos - lineStart) / Math.max(0.6, lineEnd - lineStart)));
-  // The playhead only reports a few times a second, so the value eases toward
-  // each new ratio instead of snapping to it; the sweep then reads as one
-  // continuous motion. It snaps when the line changes, because that is a new
-  // line starting, not the voice moving.
-  const target = useRef(0);
+  span.current = { start: lineStart, end: Math.max(lineStart + 0.6, lineEnd) };
+
   useEffect(() => {
-    const previous = target.current;
-    target.current = ratio;
-    if (ratio < previous) {
-      fill.setValue(ratio);
-      return;
-    }
-    Animated.timing(fill, {
-      toValue: ratio,
-      duration: 520,
-      easing: Easing.linear,
-      useNativeDriver: false,
-    }).start();
-  }, [fill, ratio]);
+    const playing = now.state === 'playing';
+    const timer = setInterval(() => {
+      const base = sync.current;
+      // Capped so a stalled update cannot run away with the sweep.
+      const ahead = playing ? Math.min(1.5, (Date.now() - base.at) / 1000) : 0;
+      const at2 = base.pos + ahead;
+      const { start, end } = span.current;
+      fill.setValue(Math.min(1, Math.max(0, (at2 - start) / (end - start))));
+    }, 70);
+    return () => clearInterval(timer);
+  }, [fill, now.state]);
+
 
 
 
