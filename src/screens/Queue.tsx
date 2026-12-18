@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { cmd, queueOps, type Track } from '../services/api';
+import { cmd, content, queueOps, type Track } from '../services/api';
 import { color, MONO_TABULAR, radius, space, type } from '../theme/theme';
 import { Icon } from '../components/Icon';
 import { Press } from '../components/Press';
@@ -20,12 +20,16 @@ export function QueueScreen({
   const pull = useCallback(async () => {
     // The server only fills `queue` when the view is 'queue' — the desktop
     // does the same handshake before rendering the panel.
-    const res = await cmd('setView', { view: 'queue' });
+    const res = await content.state();
     if (res.ok) setQueue(res.data?.queue ?? []);
   }, []);
 
   useEffect(() => {
-    void pull();
+    // The handshake once, then a read: a playlist fills the queue with its own
+    // tracks, and the list has to follow next/prev while the panel is open.
+    void cmd('setView', { view: 'queue' }).then(() => void pull());
+    const timer = setInterval(() => void pull(), 2000);
+    return () => clearInterval(timer);
   }, [pull]);
 
   const act = useCallback(
@@ -77,7 +81,10 @@ export function QueueScreen({
                   onPress={() =>
                     void act(async () => {
                       const res = await queueOps.playAt(index);
-                      if (res.ok && res.data?.current) onPlay(res.data.current);
+                      // keepContext: the server already made this the current
+                      // track, and a play command here would drop the playlist
+                      // the queue belongs to.
+                      if (res.ok && res.data?.current) onPlay(res.data.current, { keepContext: true });
                     })
                   }
                   accessibilityRole="button"
