@@ -135,6 +135,14 @@ export function PlayerScreen({
   const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.2 ? index : best), -1);
   const line = active >= 0 ? lines[active]?.text ?? '' : '';
 
+  // Two lines on each side of the voice, so the bottom sheet reads like the
+  // lyric is passing through it.
+  const peekStart = Math.max(0, active - 1);
+  const peekLines = lines
+    .slice(peekStart, peekStart + 3)
+    .map((entry, index) => ({ index: peekStart + index, text: entry.text ?? '' }))
+    .filter(entry => entry.text);
+
   // The artwork slides in with the sheet instead of appearing already there.
   const enter = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -386,6 +394,26 @@ export function PlayerScreen({
             </Press>
           </View>
         </View>
+
+        {/* The sheet carries the words, not just a label: the line being sung
+            in bold, the one before and after it dim, so the panel is useful
+            without opening it. */}
+        <View style={styles.peekBody}>
+          {peekLines.length > 0 ? (
+            peekLines.map(entry => (
+              <Text
+                key={`${entry.index}-${entry.text}`}
+                numberOfLines={2}
+                style={[styles.peekLine, entry.index === active && styles.peekLineActive]}>
+                {entry.text}
+              </Text>
+            ))
+          ) : (
+            <Text style={styles.peekEmpty}>
+              {track ? 'No timed lyrics for this track' : 'Nothing playing'}
+            </Text>
+          )}
+        </View>
       </Press>
     </View>
   );
@@ -548,7 +576,7 @@ const styles = StyleSheet.create({
 
   peek: {
     marginTop: space.md,
-    backgroundColor: 'rgba(24,24,26,0.98)',
+    backgroundColor: 'rgba(18,17,20,0.86)',
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
     // The gesture bar sits over the last few dp of a full-screen sheet.
@@ -570,6 +598,15 @@ const styles = StyleSheet.create({
     paddingTop: space.sm,
   },
   peekTitle: { color: color.ink, fontSize: 20, fontWeight: '800' },
+  peekBody: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    minHeight: 96,
+    gap: space.xs,
+  },
+  peekLine: { color: 'rgba(255,255,255,0.45)', fontSize: 17, lineHeight: 23, fontWeight: '600' },
+  peekLineActive: { color: '#fff', fontSize: 21, lineHeight: 27, fontWeight: '800' },
+  peekEmpty: { color: 'rgba(255,255,255,0.4)', fontSize: 15 },
   peekActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   peekButton: {
     width: 38,
