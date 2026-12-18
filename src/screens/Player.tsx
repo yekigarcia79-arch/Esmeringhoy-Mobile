@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   Animated,
   Linking,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -66,6 +68,25 @@ function useServerSide(trackId: string | undefined): {
   return { lines, shuffle, repeat, refresh: () => pullRef.current() };
 }
 
+/** The system's own switch for people who get motion sick from movement. */
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then(value => {
+        if (alive) setReduced(value);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduced);
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
+  }, []);
+  return reduced;
+}
+
 export function PlayerScreen({
   now,
   onToggle,
@@ -90,6 +111,78 @@ export function PlayerScreen({
   const track = now.track;
   const playing = now.state === 'playing';
   const { lines, shuffle, repeat, refresh } = useServerSide(track?.videoId);
+
+  // The sheet fills the window, but the window is not always the container:
+  // measuring it keeps the two pages exactly one screen each, which is what
+  // makes the snap land on a section instead of between them.
+  const [measured, setMeasured] = useState(0);
+  const pageHeight = measured || height;
+  const compact = pageHeight < 700;
+  const reducedMotion = useReducedMotion();
+
+  const scroll = useRef<ScrollView>(null);
+  const scrollY = useRef(new Animated.Value(0)).current;
+
+  const goToLyrics = useCallback(() => {
+    scroll.current?.scrollTo({ y: pageHeight, animated: true });
+  }, [pageHeight]);
+
+  const goToPlayer = useCallback(() => {
+    scroll.current?.scrollTo({ y: 0, animated: true });
+  }, []);
+
+  // Everything below is a function of the scroll position, so the two pages
+  // hand over to each other instead of cutting: the player lifts and fades as
+  // the lyric panel rises into place.
+  const playerFade = scrollY.interpolate({
+    inputRange: [0, pageHeight * 0.62],
+    outputRange: [1, 0],
+    extrapolate: 'clamp',
+  });
+  const playerLift = scrollY.interpolate({
+    inputRange: [0, pageHeight],
+    outputRange: [0, -pageHeight * 0.1],
+    extrapolate: 'clamp',
+  });
+  const lyricsFade = scrollY.interpolate({
+    inputRange: [pageHeight * 0.38, pageHeight * 0.86],
+    outputRange: [0, 1],
+    extrapolate: 'clamp',
+  });
+  const lyricsLift = scrollY.interpolate({
+    inputRange: [pageHeight * 0.38, pageHeight],
+    outputRange: [64, 0],
+    extrapolate: 'clamp',
+  });
+  const artScale = scrollY.interpolate({
+    inputRange: [0, pageHeight],
+    outputRange: [1, 1.07],
+    extrapolate: 'clamp',
+  });
+
+  const [artStep, setArtStep] = useState(0);
+  useEffect(() => setArtStep(0), [track?.videoId]);
+  const backdrop = artworkLadder(track?.thumb)[artStep];
+
+  const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.2 ? index : best), -1);
+  const line = active >= 0 ? lines[active]?.text ?? '' : '';
+
+  // The panel reads like a lyric sheet: two lines behind the voice, two ahead.
+  const panelStart = Math.max(0, active - 2);
+  const panelLines = lines
+    .slice(panelStart, panelStart + 5)
+    .map((entry, index) => ({ index: panelStart + index, text: entry.text ?? '' }))
+    .filter(entry => entry.text);
+
+  // The artwork slides in with the sheet instead of appearing already there.
+  const enter = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 420,
+      useNativeDriver: true,
+    }).start();
+  }, [enter]);
 
   // Commands go to the server, whose answer arrives a beat later than the tap.
   // The icon flips immediately and a label says what changed, then the server's
@@ -128,32 +221,6 @@ export function PlayerScreen({
     setTimeout(refresh, 600);
   }, [refresh, repeatMode, say]);
 
-  const compact = height < 700;
-  const [artStep, setArtStep] = useState(0);
-  useEffect(() => setArtStep(0), [track?.videoId]);
-  const backdrop = artworkLadder(track?.thumb)[artStep];
-
-  const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.2 ? index : best), -1);
-  const line = active >= 0 ? lines[active]?.text ?? '' : '';
-
-  // Two lines on each side of the voice, so the bottom sheet reads like the
-  // lyric is passing through it.
-  const peekStart = Math.max(0, active - 1);
-  const peekLines = lines
-    .slice(peekStart, peekStart + 3)
-    .map((entry, index) => ({ index: peekStart + index, text: entry.text ?? '' }))
-    .filter(entry => entry.text);
-
-  // The artwork slides in with the sheet instead of appearing already there.
-  const enter = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.timing(enter, {
-      toValue: 1,
-      duration: 420,
-      useNativeDriver: true,
-    }).start();
-  }, [enter]);
-
   const share = useCallback(async () => {
     if (!track) return;
     await Share.share({
@@ -177,16 +244,32 @@ export function PlayerScreen({
   }, []);
 
   return (
-    <View style={styles.screen}>
-      {backdrop ? (
-        <Animated.Image
-          key={backdrop}
-          source={{ uri: backdrop }}
-          resizeMode="cover"
-          onError={() => setArtStep(step => Math.min(step + 1, artworkLadder(track?.thumb).length - 1))}
-          style={[StyleSheet.absoluteFill, { opacity: enter }]}
-        />
-      ) : null}
+    <View
+      style={styles.screen}
+      onLayout={event => setMeasured(event.nativeEvent.layout.height)}>
+      {/* The fade and the parallax live on a wrapper, not on the image: the
+          image is remounted every time the rendition ladder steps, and an
+          animation started on a node that is replaced mid-flight leaves the
+          replacement stuck at its first frame. */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            opacity: enter,
+            transform: reducedMotion ? undefined : [{ scale: artScale }],
+          },
+        ]}>
+        {backdrop ? (
+          <Animated.Image
+            key={backdrop}
+            source={{ uri: backdrop }}
+            resizeMode="cover"
+            onError={() => setArtStep(step => Math.min(step + 1, artworkLadder(track?.thumb).length - 1))}
+            style={StyleSheet.absoluteFill}
+          />
+        ) : null}
+      </Animated.View>
       <View style={styles.scrim} />
       <View style={styles.bottomFade}>
         {Array.from({ length: 22 }, (_, index) => (
@@ -197,225 +280,282 @@ export function PlayerScreen({
         ))}
       </View>
 
-      <View style={styles.topBar}>
-        <Press
-          onPress={onClose}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Close player"
-          style={styles.topButton}>
-          <Icon name="chevron-down" size={22} tint={color.ink} />
-        </Press>
-        <Text style={styles.topTitle}>NOW PLAYING</Text>
-        <Press
-          onPress={onLyrics}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Open lyrics"
-          style={styles.topButton}>
-          <Icon name="mic-vocal" size={18} tint={color.ink} />
-        </Press>
-      </View>
-
-      <View style={[styles.middle, compact && styles.middleCompact]}>
-        {line ? (
-          <Text style={[styles.lyricLine, compact && styles.lyricLineCompact]} numberOfLines={3}>
-            {line}
-          </Text>
-        ) : (
-          <Text style={styles.lyricPlaceholder} numberOfLines={2}>
-            {track ? (now.state === 'idle' ? 'Tap play to start' : 'No timed lyrics for this track') : 'Nothing playing'}
-          </Text>
-        )}
-
-        {track ? (
-          <Press
-            onPress={() => void switchToVideo()}
-            accessibilityRole="button"
-            accessibilityLabel="Switch to video on YouTube"
-            style={styles.videoPill}>
-            <Icon name="video" size={15} tint={color.ink} />
-            <Text style={styles.videoPillText}>Switch to video</Text>
-          </Press>
-        ) : null}
-      </View>
-
-      <View style={styles.bottom}>
-        <View style={styles.trackRow}>
-          <View style={styles.trackArt}>
-            <ArtworkSquare uri={backdrop} label={track?.title} />
-          </View>
-          <View style={styles.trackText}>
-            <Text style={styles.trackTitle} numberOfLines={1}>
-              {track?.title ?? 'Nothing playing'}
-            </Text>
-            <Text style={styles.trackArtist} numberOfLines={1}>
-              {track?.artist || '—'}
-            </Text>
-          </View>
-          <Press
-            onPress={onClose}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Dismiss player"
-            style={styles.trackAction}>
-            <Icon name="x" size={22} tint={color.ink} />
-          </Press>
-          <Press
-            onPress={() => track && onMenu(track)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Add or save this track"
-            style={[styles.trackAction, styles.trackAdd]}>
-            <Icon name="plus" size={20} tint={color.ink} />
-          </Press>
-        </View>
-
-        <SeekBar pos={pos} duration={duration} onSeek={onSeek} />
-        <View style={styles.timeRow}>
-          <Text style={styles.time}>{formatTime(pos)}</Text>
-          <Text style={styles.time}>{duration > 0 ? formatTime(duration) : '--:--'}</Text>
-        </View>
-
-        {note ? (
-          <View style={styles.notePill} pointerEvents="none">
-            <Text style={styles.noteText}>{note}</Text>
-          </View>
-        ) : null}
-
-        <View style={styles.controls}>
-          <Press
-            onPress={() => void toggleShuffle()}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={shuffleOn ? 'Shuffle on' : 'Shuffle off'}
-            accessibilityState={{ selected: shuffleOn }}
-            style={styles.side}>
-            <Icon
-              name="shuffle"
-              size={29}
-              strokeWidth={2.4}
-              tint={shuffleOn ? '#fff' : 'rgba(255,255,255,0.55)'}
-            />
-          </Press>
-          <Press
-            onPress={onPrevious}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Previous track"
-            style={styles.side}>
-            <Icon name="skip-back" size={36} strokeWidth={2.4} tint="#fff" />
-          </Press>
-          <Press
-            onPress={onToggle}
-            accessibilityRole="button"
-            accessibilityLabel={playing ? 'Pause' : 'Play'}
-            accessibilityState={{ disabled: !track }}
-            scaleTo={0.94}
-            style={styles.play}>
-            <Icon name={playing ? 'pause' : 'play'} size={38} tint={color.onAccent} />
-          </Press>
-          <Press
-            onPress={onNext}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Next track"
-            style={styles.side}>
-            <Icon name="skip-forward" size={36} strokeWidth={2.4} tint="#fff" />
-          </Press>
-          <Press
-            onPress={() => void cycleRepeat()}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Repeat ${['off', 'all', 'one'][repeatMode] ?? 'off'}`}
-            accessibilityState={{ selected: repeatMode > 0 }}
-            style={styles.side}>
-            <Icon
-              name="repeat"
-              size={29}
-              strokeWidth={2.4}
-              tint={repeatMode > 0 ? '#fff' : 'rgba(255,255,255,0.55)'}
-            />
-            {repeatMode === 2 ? <View style={styles.repeatOnce} /> : null}
-          </Press>
-        </View>
-
-        <View style={styles.secondary}>
-          <Press
-            onPress={() => void audioSettings()}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Audio settings"
-            style={styles.secondaryButton}>
-            <Icon name="cast" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
-          </Press>
-          <Press
-            onPress={() => void share()}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Share this track"
-            style={styles.secondaryButton}>
-            <Icon name="share" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
-          </Press>
-          <Press
-            onPress={onQueue}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Open the queue"
-            style={styles.secondaryButton}>
-            <Icon name="list-music" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
-          </Press>
-        </View>
-      </View>
-
-      <Press
-        onPress={onLyrics}
-        accessibilityRole="button"
-        accessibilityLabel="Expand lyrics"
-        style={styles.peek}>
-        <View style={styles.peekHandle} />
-        <View style={styles.peekRow}>
-          <Text style={styles.peekTitle}>Lyrics</Text>
-          <View style={styles.peekActions}>
+      <Animated.ScrollView
+        ref={scroll}
+        style={StyleSheet.absoluteFill}
+        contentContainerStyle={{ height: pageHeight * 2 }}
+        snapToInterval={pageHeight}
+        snapToAlignment="start"
+        decelerationRate="fast"
+        disableIntervalMomentum
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        bounces={false}
+        overScrollMode="never"
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+          useNativeDriver: true,
+        })}>
+        {/* ---------------------------------------------------------- player */}
+        <Animated.View
+          style={[
+            styles.page,
+            { height: pageHeight },
+            { opacity: playerFade },
+            reducedMotion ? null : { transform: [{ translateY: playerLift }] },
+          ]}>
+          <View style={styles.topBar}>
             <Press
-              onPress={() => void share()}
-              hitSlop={10}
+              onPress={onClose}
+              hitSlop={12}
               accessibilityRole="button"
-              accessibilityLabel="Share this track"
-              style={styles.peekButton}>
-              <Icon name="share" size={17} tint={color.ink} />
+              accessibilityLabel="Close player"
+              style={styles.topButton}>
+              <Icon name="chevron-down" size={22} tint={color.ink} />
             </Press>
+            <Text style={styles.topTitle}>NOW PLAYING</Text>
             <Press
               onPress={onLyrics}
-              hitSlop={10}
+              hitSlop={12}
               accessibilityRole="button"
-              accessibilityLabel="Expand lyrics"
-              style={styles.peekButton}>
-              <Icon name="expand" size={17} tint={color.ink} />
+              accessibilityLabel="Open lyrics"
+              style={styles.topButton}>
+              <Icon name="mic-vocal" size={18} tint={color.ink} />
             </Press>
           </View>
-        </View>
 
-        {/* The sheet carries the words, not just a label: the line being sung
-            in bold, the one before and after it dim, so the panel is useful
-            without opening it. */}
-        <View style={styles.peekBody}>
-          {peekLines.length > 0 ? (
-            peekLines.map(entry => (
-              <Text
-                key={`${entry.index}-${entry.text}`}
-                numberOfLines={2}
-                style={[styles.peekLine, entry.index === active && styles.peekLineActive]}>
-                {entry.text}
+          <View style={[styles.middle, compact && styles.middleCompact]}>
+            {line ? (
+              <Text style={[styles.lyricLine, compact && styles.lyricLineCompact]} numberOfLines={3}>
+                {line}
               </Text>
-            ))
-          ) : (
-            <Text style={styles.peekEmpty}>
-              {track ? 'No timed lyrics for this track' : 'Nothing playing'}
-            </Text>
-          )}
-        </View>
-      </Press>
+            ) : (
+              <Text style={styles.lyricPlaceholder} numberOfLines={2}>
+                {track ? (now.state === 'idle' ? 'Tap play to start' : 'No timed lyrics for this track') : 'Nothing playing'}
+              </Text>
+            )}
+
+            {track ? (
+              <Press
+                onPress={() => void switchToVideo()}
+                accessibilityRole="button"
+                accessibilityLabel="Switch to video on YouTube"
+                style={styles.videoPill}>
+                <Icon name="video" size={15} tint={color.ink} />
+                <Text style={styles.videoPillText}>Switch to video</Text>
+              </Press>
+            ) : null}
+          </View>
+
+          <View style={styles.bottom}>
+            <View style={styles.trackRow}>
+              <View style={styles.trackArt}>
+                <ArtworkSquare uri={backdrop} label={track?.title} />
+              </View>
+              <View style={styles.trackText}>
+                <Text style={styles.trackTitle} numberOfLines={1}>
+                  {track?.title ?? 'Nothing playing'}
+                </Text>
+                <Text style={styles.trackArtist} numberOfLines={1}>
+                  {track?.artist || '—'}
+                </Text>
+              </View>
+              <Press
+                onPress={onClose}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss player"
+                style={styles.trackAction}>
+                <Icon name="x" size={22} tint={color.ink} />
+              </Press>
+              <Press
+                onPress={() => track && onMenu(track)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Add or save this track"
+                style={[styles.trackAction, styles.trackAdd]}>
+                <Icon name="plus" size={20} tint={color.ink} />
+              </Press>
+            </View>
+
+            <SeekBar pos={pos} duration={duration} onSeek={onSeek} />
+            <View style={styles.timeRow}>
+              <Text style={styles.time}>{formatTime(pos)}</Text>
+              <Text style={styles.time}>{duration > 0 ? formatTime(duration) : '--:--'}</Text>
+            </View>
+
+            {note ? (
+              <View style={styles.notePill} pointerEvents="none">
+                <Text style={styles.noteText}>{note}</Text>
+              </View>
+            ) : null}
+
+            <View style={styles.controls}>
+              <Press
+                onPress={() => void toggleShuffle()}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={shuffleOn ? 'Shuffle on' : 'Shuffle off'}
+                accessibilityState={{ selected: shuffleOn }}
+                style={styles.side}>
+                <Icon
+                  name="shuffle"
+                  size={29}
+                  strokeWidth={2.4}
+                  tint={shuffleOn ? '#fff' : 'rgba(255,255,255,0.55)'}
+                />
+              </Press>
+              <Press
+                onPress={onPrevious}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Previous track"
+                style={styles.side}>
+                <Icon name="skip-back" size={36} strokeWidth={2.4} tint="#fff" />
+              </Press>
+              <Press
+                onPress={onToggle}
+                accessibilityRole="button"
+                accessibilityLabel={playing ? 'Pause' : 'Play'}
+                accessibilityState={{ disabled: !track }}
+                scaleTo={0.94}
+                style={styles.play}>
+                <Icon name={playing ? 'pause' : 'play'} size={38} tint={color.onAccent} />
+              </Press>
+              <Press
+                onPress={onNext}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Next track"
+                style={styles.side}>
+                <Icon name="skip-forward" size={36} strokeWidth={2.4} tint="#fff" />
+              </Press>
+              <Press
+                onPress={() => void cycleRepeat()}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={`Repeat ${['off', 'all', 'one'][repeatMode] ?? 'off'}`}
+                accessibilityState={{ selected: repeatMode > 0 }}
+                style={styles.side}>
+                <Icon
+                  name="repeat"
+                  size={29}
+                  strokeWidth={2.4}
+                  tint={repeatMode > 0 ? '#fff' : 'rgba(255,255,255,0.55)'}
+                />
+                {repeatMode === 2 ? <View style={styles.repeatOnce} /> : null}
+              </Press>
+            </View>
+
+            <View style={styles.secondary}>
+              <Press
+                onPress={() => void audioSettings()}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Audio settings"
+                style={styles.secondaryButton}>
+                <Icon name="cast" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
+              </Press>
+              <Press
+                onPress={() => void share()}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Share this track"
+                style={styles.secondaryButton}>
+                <Icon name="share" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
+              </Press>
+              <Press
+                onPress={onQueue}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Open the queue"
+                style={styles.secondaryButton}>
+                <Icon name="list-music" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
+              </Press>
+            </View>
+
+            {/* The lyric panel is one screen down, so the player says so
+                instead of leaving the gesture to be discovered. */}
+            <Press
+              onPress={goToLyrics}
+              accessibilityRole="button"
+              accessibilityLabel="Show the lyrics"
+              hitSlop={8}
+              style={styles.hint}>
+              <Text style={styles.hintText}>Lyrics</Text>
+              <Icon name="arrow-down" size={15} tint="rgba(255,255,255,0.7)" />
+            </Press>
+          </View>
+        </Animated.View>
+
+        {/* ---------------------------------------------------------- lyrics */}
+        <Animated.View
+          style={[
+            styles.page,
+            { height: pageHeight },
+            { opacity: lyricsFade },
+            reducedMotion ? null : { transform: [{ translateY: lyricsLift }] },
+          ]}>
+          <Press
+            onPress={onLyrics}
+            accessibilityRole="button"
+            accessibilityLabel="Open the full lyric screen"
+            style={[styles.panel, { height: pageHeight - space.md }]}>
+            <Press
+              onPress={goToPlayer}
+              hitSlop={14}
+              accessibilityRole="button"
+              accessibilityLabel="Back to the player"
+              style={styles.grabberHit}>
+              <View style={styles.grabber} />
+            </Press>
+
+            <View style={styles.panelHead}>
+              <Text style={styles.panelTitle}>Lyrics</Text>
+              <View style={styles.panelActions}>
+                <Press
+                  onPress={() => void share()}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share this track"
+                  style={styles.panelButton}>
+                  <Icon name="share" size={19} tint={color.ink} />
+                </Press>
+                <Press
+                  onPress={onLyrics}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Expand lyrics"
+                  style={styles.panelButton}>
+                  <Icon name="expand" size={19} tint={color.ink} />
+                </Press>
+              </View>
+            </View>
+
+            <View style={styles.panelBody}>
+              {panelLines.length > 0 ? (
+                panelLines.map(entry => (
+                  <Text
+                    key={`${entry.index}-${entry.text}`}
+                    numberOfLines={2}
+                    style={[
+                      styles.panelLine,
+                      entry.index === active && styles.panelLineActive,
+                      entry.index < active && styles.panelLinePast,
+                    ]}>
+                    {entry.text}
+                  </Text>
+                ))
+              ) : (
+                <Text style={styles.panelEmpty}>
+                  {track ? 'No timed lyrics for this track' : 'Nothing playing'}
+                </Text>
+              )}
+            </View>
+
+            <Text style={styles.panelFoot}>Tap for the full lyric</Text>
+          </Press>
+        </Animated.View>
+      </Animated.ScrollView>
     </View>
   );
 }
@@ -454,6 +594,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     justifyContent: 'flex-end',
   },
+  page: { width: '100%' },
 
   topBar: {
     marginTop: space.sm,
@@ -578,46 +719,68 @@ const styles = StyleSheet.create({
   },
   secondaryButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 
-  peek: {
-    marginTop: space.md,
-    backgroundColor: 'rgba(18,17,20,0.86)',
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    // The gesture bar sits over the last few dp of a full-screen sheet.
-    paddingBottom: 34,
-  },
-  peekHandle: {
+  hint: {
     alignSelf: 'center',
-    marginTop: space.sm,
-    width: 40,
+    marginTop: space.xs,
+    // The gesture bar sits over the last few dp of a full-screen sheet.
+    marginBottom: 26,
+    height: 34,
+    paddingHorizontal: space.md,
+    borderRadius: radius.pill,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  hintText: { color: 'rgba(255,255,255,0.75)', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
+
+  panel: {
+    marginTop: space.md,
+    backgroundColor: 'rgba(18,17,20,0.94)',
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    paddingBottom: space.xl,
+  },
+  grabberHit: { alignSelf: 'center', paddingTop: space.sm, paddingBottom: space.xs, paddingHorizontal: space.xl },
+  grabber: {
+    width: 44,
     height: 4,
     borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.3)',
+    backgroundColor: 'rgba(255,255,255,0.32)',
   },
-  peekRow: {
+  panelHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: space.lg,
     paddingTop: space.sm,
   },
-  peekTitle: { color: color.ink, fontSize: 20, fontWeight: '800' },
-  peekBody: {
-    paddingHorizontal: space.lg,
-    paddingTop: space.md,
-    minHeight: 96,
-    gap: space.xs,
-  },
-  peekLine: { color: 'rgba(255,255,255,0.45)', fontSize: 17, lineHeight: 23, fontWeight: '600' },
-  peekLineActive: { color: '#fff', fontSize: 21, lineHeight: 27, fontWeight: '800' },
-  peekEmpty: { color: 'rgba(255,255,255,0.4)', fontSize: 15 },
-  peekActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  peekButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  panelTitle: { color: color.ink, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 },
+  panelActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  panelButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  panelBody: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: space.lg,
+    paddingVertical: space.lg,
+    gap: space.md,
+  },
+  panelLine: { color: 'rgba(255,255,255,0.5)', fontSize: 20, lineHeight: 27, fontWeight: '700' },
+  panelLinePast: { color: 'rgba(255,255,255,0.34)' },
+  panelLineActive: { color: '#fff', fontSize: 24, lineHeight: 32, fontWeight: '800' },
+  panelEmpty: { color: 'rgba(255,255,255,0.45)', fontSize: 16, fontWeight: '600' },
+  panelFoot: {
+    textAlign: 'center',
+    color: 'rgba(255,255,255,0.32)',
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.4,
   },
 });

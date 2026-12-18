@@ -151,6 +151,17 @@ class PlaybackService : Service() {
         return START_STICKY
     }
 
+    /**
+     * Swiping the app out of recents is the listener saying they are done.
+     * Without this the foreground service outlives the task and the sound
+     * keeps going from the notification shade after the app looks closed.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopPlayback()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
