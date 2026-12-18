@@ -282,7 +282,12 @@ export function PlayerScreen({
             accessibilityLabel={shuffleOn ? 'Shuffle on' : 'Shuffle off'}
             accessibilityState={{ selected: shuffleOn }}
             style={styles.side}>
-            <Icon name="shuffle" size={22} tint={shuffleOn ? color.ink : 'rgba(255,255,255,0.45)'} />
+            <Icon
+              name="shuffle"
+              size={29}
+              strokeWidth={2.4}
+              tint={shuffleOn ? '#fff' : 'rgba(255,255,255,0.55)'}
+            />
           </Press>
           <Press
             onPress={onPrevious}
@@ -290,7 +295,7 @@ export function PlayerScreen({
             accessibilityRole="button"
             accessibilityLabel="Previous track"
             style={styles.side}>
-            <Icon name="skip-back" size={30} tint={color.ink} />
+            <Icon name="skip-back" size={36} strokeWidth={2.4} tint="#fff" />
           </Press>
           <Press
             onPress={onToggle}
@@ -299,7 +304,7 @@ export function PlayerScreen({
             accessibilityState={{ disabled: !track }}
             scaleTo={0.94}
             style={styles.play}>
-            <Icon name={playing ? 'pause' : 'play'} size={32} tint={color.onAccent} />
+            <Icon name={playing ? 'pause' : 'play'} size={38} tint={color.onAccent} />
           </Press>
           <Press
             onPress={onNext}
@@ -307,7 +312,7 @@ export function PlayerScreen({
             accessibilityRole="button"
             accessibilityLabel="Next track"
             style={styles.side}>
-            <Icon name="skip-forward" size={30} tint={color.ink} />
+            <Icon name="skip-forward" size={36} strokeWidth={2.4} tint="#fff" />
           </Press>
           <Press
             onPress={() => void cycleRepeat()}
@@ -316,7 +321,12 @@ export function PlayerScreen({
             accessibilityLabel={`Repeat ${['off', 'all', 'one'][repeatMode] ?? 'off'}`}
             accessibilityState={{ selected: repeatMode > 0 }}
             style={styles.side}>
-            <Icon name="repeat" size={22} tint={repeatMode > 0 ? color.ink : 'rgba(255,255,255,0.45)'} />
+            <Icon
+              name="repeat"
+              size={29}
+              strokeWidth={2.4}
+              tint={repeatMode > 0 ? '#fff' : 'rgba(255,255,255,0.55)'}
+            />
             {repeatMode === 2 ? <View style={styles.repeatOnce} /> : null}
           </Press>
         </View>
@@ -328,7 +338,7 @@ export function PlayerScreen({
             accessibilityRole="button"
             accessibilityLabel="Audio settings"
             style={styles.secondaryButton}>
-            <Icon name="cast" size={20} tint="rgba(255,255,255,0.82)" />
+            <Icon name="cast" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
           </Press>
           <Press
             onPress={() => void share()}
@@ -336,7 +346,7 @@ export function PlayerScreen({
             accessibilityRole="button"
             accessibilityLabel="Share this track"
             style={styles.secondaryButton}>
-            <Icon name="share" size={20} tint="rgba(255,255,255,0.82)" />
+            <Icon name="share" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
           </Press>
           <Press
             onPress={onQueue}
@@ -344,7 +354,7 @@ export function PlayerScreen({
             accessibilityRole="button"
             accessibilityLabel="Open the queue"
             style={styles.secondaryButton}>
-            <Icon name="list-music" size={20} tint="rgba(255,255,255,0.82)" />
+            <Icon name="list-music" size={25} strokeWidth={2.2} tint="rgba(255,255,255,0.9)" />
           </Press>
         </View>
       </View>
@@ -500,8 +510,8 @@ const styles = StyleSheet.create({
   },
   side: { width: HIT, height: HIT, alignItems: 'center', justifyContent: 'center' },
   play: {
-    width: 74,
-    height: 74,
+    width: 78,
+    height: 78,
     borderRadius: radius.pill,
     backgroundColor: color.accent,
     alignItems: 'center',
@@ -520,11 +530,11 @@ const styles = StyleSheet.create({
   noteText: { color: '#fff', fontSize: 12, fontWeight: '600', letterSpacing: 0.3 },
   repeatOnce: {
     position: 'absolute',
-    bottom: 8,
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: color.ink,
+    bottom: 4,
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: '#fff',
   },
 
   secondary: {
