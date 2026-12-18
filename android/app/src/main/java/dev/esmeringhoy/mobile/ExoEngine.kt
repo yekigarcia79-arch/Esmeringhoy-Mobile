@@ -778,7 +778,26 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             .apply { token?.let { header("authorization", "Bearer $it") } }
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        // This phone's link resets TLS handshakes often enough that a single
+        // attempt made next/prev look dead. A reset during the handshake means
+        // the request never reached the server, so sending it again is safe;
+        // anything that got through is left alone rather than skipped twice.
+        var response: okhttp3.Response? = null
+        var lastError: Throwable? = null
+        for (attempt in 0 until 3) {
+            try {
+                response = httpClient.newCall(request).execute()
+                break
+            } catch (error: Throwable) {
+                lastError = error
+                val beforeSend = error is java.net.SocketException || error is javax.net.ssl.SSLException
+                if (!beforeSend || attempt == 2) throw error
+                Thread.sleep(250L * (attempt + 1))
+            }
+        }
+        val answer = response ?: throw (lastError ?: IllegalStateException("advance failed"))
+
+        answer.use { response ->
             val text = response.body?.string().orEmpty()
             val current = JSONObject(text).optJSONObject("current")
             if (current == null || current.optString("videoId").isEmpty()) {

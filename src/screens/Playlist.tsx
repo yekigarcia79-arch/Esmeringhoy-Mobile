@@ -9,6 +9,14 @@ import { Press } from '../components/Press';
 import { Button, EmptyState, SheetHeader, TrackSkeletons } from '../components/Primitives';
 import type { CommonProps } from './types';
 
+function runtime(seconds: number): string {
+  if (!seconds || seconds < 60) return '';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} hr ${minutes % 60} min`;
+}
+
 export function PlaylistScreen({
   playlistId,
   onPlay,
@@ -19,15 +27,20 @@ export function PlaylistScreen({
   onClose: () => void;
 }): React.JSX.Element {
   const [name, setName] = useState('');
+  const [cover, setCover] = useState('');
+  const [duration, setDuration] = useState(0);
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [editing, setEditing] = useState(false);
+  const [starting, setStarting] = useState<'play' | 'shuffle' | null>(null);
 
   const reload = useCallback(async () => {
     const res = await content.playlist(playlistId);
     if (res.ok) {
       setName(res.data?.name ?? 'Playlist');
+      setCover(res.data?.cover ?? '');
+      setDuration(res.data?.duration ?? 0);
       setTracks(res.data?.tracks ?? []);
     } else {
       setError(res.error ?? 'Could not load the playlist.');
@@ -39,10 +52,39 @@ export function PlaylistScreen({
     void reload();
   }, [reload]);
 
+  // Both buttons start this playlist and nothing else: the server clears the
+  // queue and keeps next/prev inside the playlist until another source plays.
+  const start = useCallback(
+    async (shuffle: boolean) => {
+      if (!tracks || tracks.length === 0) return;
+      setStarting(shuffle ? 'shuffle' : 'play');
+      const res = await playlistOps.play(playlistId, 0, shuffle);
+      setStarting(null);
+      // keepContext: the server already started this playlist, so the app only
+      // has to open the stream — a play command here would replace the
+      // playlist with a radio and let the next track leave it.
+      if (res.ok && res.data?.current) onPlay(res.data.current, { keepContext: true });
+    },
+    [onPlay, playlistId, tracks],
+  );
+
+  const saveName = useCallback(() => {
+    const next = draftName.trim();
+    setEditing(false);
+    if (next && next !== name) {
+      void playlistOps.rename(playlistId, next).then(() => void reload());
+    }
+  }, [draftName, name, playlistId, reload]);
+
+  const count = tracks?.length ?? 0;
+  const meta = [count > 0 ? `${count} track${count === 1 ? '' : 's'}` : 'Empty', runtime(duration)]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <View style={styles.screen}>
       <SheetHeader
-        title={(name || 'PLAYLIST').toUpperCase()}
+        title="PLAYLIST"
         onClose={onClose}
         trailing={
           <Press
@@ -53,7 +95,7 @@ export function PlaylistScreen({
             hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel="Rename playlist">
-            <Icon name={editing ? 'x' : 'plus'} size={18} tint={color.inkMuted} />
+            <Text style={styles.renameLink}>{editing ? 'Cancel' : 'Rename'}</Text>
           </Press>
         }
       />
@@ -68,29 +110,53 @@ export function PlaylistScreen({
             placeholderTextColor={color.inkDim}
             autoFocus
             selectionColor={color.ink}
-            onSubmitEditing={() => {
-              const next = draftName.trim();
-              setEditing(false);
-              if (next && next !== name) {
-                void playlistOps.rename(playlistId, next).then(() => void reload());
-              }
-            }}
+            onSubmitEditing={saveName}
           />
-          <Button
-            label="Save"
-            tone="solid"
-            onPress={() => {
-              const next = draftName.trim();
-              setEditing(false);
-              if (next && next !== name) {
-                void playlistOps.rename(playlistId, next).then(() => void reload());
-              }
-            }}
-          />
+          <Button label="Save" tone="solid" onPress={saveName} />
         </View>
       ) : null}
 
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
+        <View style={styles.hero}>
+          {cover ? (
+            <Artwork uri={cover} size={96} label={name} />
+          ) : (
+            <View style={styles.coverTile}>
+              <Icon name="list-music" size={32} tint={color.inkDim} />
+            </View>
+          )}
+          <View style={styles.heroText}>
+            <Text style={styles.eyebrow}>PLAYLIST</Text>
+            <Text style={styles.heroName} numberOfLines={2}>
+              {name || 'Playlist'}
+            </Text>
+            <Text style={styles.heroMeta}>{meta}</Text>
+          </View>
+        </View>
+
+        <View style={styles.actions}>
+          <Press
+            onPress={() => void start(false)}
+            disabled={count === 0 || starting !== null}
+            accessibilityRole="button"
+            accessibilityLabel="Play this playlist"
+            scaleTo={0.97}
+            style={[styles.playButton, count === 0 && styles.disabled]}>
+            <Icon name="play" size={20} tint={color.onAccent} />
+            <Text style={styles.playLabel}>{starting === 'play' ? 'Starting…' : 'Play'}</Text>
+          </Press>
+          <Press
+            onPress={() => void start(true)}
+            disabled={count === 0 || starting !== null}
+            accessibilityRole="button"
+            accessibilityLabel="Shuffle this playlist"
+            scaleTo={0.97}
+            style={[styles.shuffleButton, count === 0 && styles.disabled]}>
+            <Icon name="shuffle" size={19} strokeWidth={2.3} tint={color.ink} />
+            <Text style={styles.shuffleLabel}>{starting === 'shuffle' ? 'Starting…' : 'Shuffle'}</Text>
+          </Press>
+        </View>
+
         {tracks && tracks.length > 0 ? (
           tracks.map((track, index) => (
             <View key={`${track.videoId}-${index}`} style={styles.row}>
@@ -98,8 +164,8 @@ export function PlaylistScreen({
                 onPress={async () => {
                   // Starting at an index makes the server treat the playlist as
                   // the queue, which is what keeps next/prev inside it.
-                  const res = await playlistOps.play(playlistId, index);
-                  if (res.ok && res.data?.current) onPlay(res.data.current);
+                  const res = await playlistOps.play(playlistId, index, false);
+                  if (res.ok && res.data?.current) onPlay(res.data.current, { keepContext: true });
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={`Play ${track.title}`}
@@ -118,9 +184,7 @@ export function PlaylistScreen({
               <Press
                 hitSlop={6}
                 disabled={index === 0}
-                onPress={() =>
-                  void playlistOps.move(playlistId, index, -1).then(() => void reload())
-                }
+                onPress={() => void playlistOps.move(playlistId, index, -1).then(() => void reload())}
                 accessibilityRole="button"
                 accessibilityLabel="Move up"
                 style={[styles.move, index === 0 && styles.dimmed]}>
@@ -154,6 +218,7 @@ export function PlaylistScreen({
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   body: { paddingHorizontal: space.lg, paddingBottom: space.xxxl },
+  renameLink: { color: color.inkMuted, fontSize: 13, fontWeight: '700' },
   renameRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -172,7 +237,48 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     ...type.body,
   },
-  row: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
+
+  hero: { flexDirection: 'row', alignItems: 'flex-end', gap: space.lg, paddingTop: space.sm },
+  coverTile: {
+    width: 96,
+    height: 96,
+    borderRadius: radius.md,
+    backgroundColor: color.surfaceRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroText: { flex: 1, gap: 2, paddingBottom: 2 },
+  eyebrow: { ...type.mono, color: color.inkDim, fontSize: 11, letterSpacing: 1.4 },
+  heroName: { color: color.ink, fontSize: 24, lineHeight: 29, fontWeight: '800', letterSpacing: -0.4 },
+  heroMeta: { color: color.inkMuted, fontSize: 13, fontWeight: '600' },
+
+  actions: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.lg },
+  playButton: {
+    flex: 1,
+    height: 48,
+    borderRadius: radius.pill,
+    backgroundColor: color.accent,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+  },
+  playLabel: { color: color.onAccent, fontSize: 16, fontWeight: '800' },
+  shuffleButton: {
+    flex: 1,
+    height: 48,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: color.lineStrong,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+  },
+  shuffleLabel: { color: color.ink, fontSize: 16, fontWeight: '700' },
+  disabled: { opacity: 0.4 },
+
+  row: { flexDirection: 'row', alignItems: 'center', gap: space.xs, marginTop: space.xs },
   rowMain: {
     flex: 1,
     flexDirection: 'row',

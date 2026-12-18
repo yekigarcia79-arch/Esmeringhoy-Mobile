@@ -16,7 +16,12 @@ export interface Now {
 
 export interface CommonProps {
   now: Now;
-  onPlay: (track: Track) => void;
+  /**
+   * keepContext: the server already made this track current (a playlist start,
+   * for example), so the app must not send its own play command — that would
+   * replace the playlist context with a radio.
+   */
+  onPlay: (track: Track, options?: { keepContext?: boolean }) => void;
   onOpenPlayer: () => void;
   onToggle: () => void;
 }

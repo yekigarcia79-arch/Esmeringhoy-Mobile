@@ -73,6 +73,7 @@ export interface Lyrics {
 export interface ImportRows {
   name?: string;
   rows?: unknown[];
+  cover?: string;
 }
 
 export interface AlbumRef {
@@ -87,6 +88,8 @@ export interface Playlist {
   id: string;
   name: string;
   count?: number;
+  /** The imported playlist's own picture, when it came from Spotify. */
+  cover?: string;
 }
 
 export interface AppSnapshot {
@@ -362,7 +365,14 @@ export const content = {
   // is why they looked absent the first time. Playlist detail is what the
   // playlist screen was missing.
   playlist: (id: string) =>
-    get<{ id?: string; name?: string; count?: number; tracks?: Track[] }>(`/api/playlist/${id}`),
+    get<{
+      id?: string;
+      name?: string;
+      count?: number;
+      cover?: string;
+      duration?: number;
+      tracks?: Track[];
+    }>(`/api/playlist/${id}`),
   // The artist page answers with a header, top songs and a discography; the
   // album route answers with a header and its track list.
   artistPage: (id: string) =>
@@ -412,6 +422,7 @@ export const player = {
   transport: (state: 'idle' | 'loading' | 'playing' | 'paused') => cmd('transport', { state }),
   volume: (pct: number) => cmd('volume', { pct }),
   shuffle: () => cmd('shuffle'),
+  setShuffle: (on: boolean) => cmd('shuffle', { on }),
   repeat: () => cmd('repeat'),
   buildMix: () => cmd('buildMix'),
 };
@@ -432,8 +443,12 @@ export const playlistOps = {
   add: (id: string, track: Track) => cmd('playlistAdd', { id, track }),
   removeAt: (id: string, index: number) => cmd('playlistRemove', { id, index }),
   move: (id: string, index: number, delta: number) => cmd('playlistMove', { id, index, delta }),
-  play: (id: string, index = 0) => cmd('playlistPlay', { id, index }),
-  importTracks: (name: string, tracks: Track[]) => cmd('playlistImport', { name, tracks }),
+  // shuffle starts the same playlist from a random track and keeps the
+  // shuffle pass inside it — the queue is cleared either way, so nothing from
+  // the library can slip in.
+  play: (id: string, index = 0, shuffle = false) => cmd('playlistPlay', { id, index, shuffle }),
+  importTracks: (name: string, tracks: Track[], cover = '') =>
+    cmd('playlistImport', { name, tracks, cover }),
 };
 
 export const importOps = {

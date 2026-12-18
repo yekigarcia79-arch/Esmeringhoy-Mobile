@@ -117,6 +117,8 @@ export function LibraryScreen({
                 key={playlist.id}
                 icon="list-music"
                 title={playlist.name}
+                thumb={playlist.cover}
+                squareThumb
                 sub={playlist.count != null ? `${playlist.count} track(s)` : 'Playlist'}
                 onPress={() => onOpenPlaylist(playlist.id)}
                 trailing={

@@ -156,6 +156,7 @@ export function ActionRow({
   onPress,
   trailing,
   thumb,
+  squareThumb = false,
 }: {
   icon: IconName;
   title: string;
@@ -164,6 +165,8 @@ export function ActionRow({
   trailing?: React.ReactNode;
   /** Face instead of the glyph tile — used for the artist hit on Search. */
   thumb?: string;
+  /** Playlist covers are square; artist faces are round. */
+  squareThumb?: boolean;
 }): React.JSX.Element {
   return (
     <View style={styles.row}>
@@ -173,7 +176,7 @@ export function ActionRow({
         accessibilityLabel={sub ? `${title}, ${sub}` : title}
         style={styles.rowMain}>
         {thumb ? (
-          <Artwork uri={thumb} size={48} label={title} square={false} />
+          <Artwork uri={thumb} size={48} label={title} square={squareThumb} />
         ) : (
           <View style={styles.iconTile}>
             <Icon name={icon} size={18} tint={color.inkMuted} />

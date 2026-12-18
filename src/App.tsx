@@ -247,11 +247,17 @@ function Shell(): React.JSX.Element {
   }, []);
 
   const onPlay = useCallback(
-    async (track: Track, options?: { retry?: boolean }) => {
+    async (track: Track, options?: { retry?: boolean; keepContext?: boolean }) => {
       // Two different jobs, neither waiting on the other: the server records
       // what this device is playing, and the engine opens the audio from the
       // CDN. Run together, the tap reaches sound a round trip sooner.
-      const accepted = cmd('play', { track });
+      //
+      // A playlist start is the exception: the server has already made this
+      // track current and set the playlist as the source, so sending play here
+      // would clear that context and hand the next track to the radio.
+      const accepted: Promise<{ ok: boolean; status: number; error?: string }> = options?.keepContext
+        ? Promise.resolve({ ok: true, status: 200 })
+        : cmd('play', { track });
       const loaded = await engine.load({
         videoId: track.videoId,
         title: track.title,
@@ -263,7 +269,7 @@ function Shell(): React.JSX.Element {
       let result = await accepted;
       // A link tap is a single deliberate request, so a lost answer is sent
       // once more rather than reported as a refusal that never happened.
-      if (!result.ok && options?.retry && result.status === 0) {
+      if (!result.ok && options?.retry && !options?.keepContext && result.status === 0) {
         result = await cmd('play', { track });
       }
       if (!result.ok) {

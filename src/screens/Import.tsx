@@ -70,7 +70,7 @@ export function ImportScreen({ onDone }: { onDone: () => void }): React.JSX.Elem
         return;
       }
       const name = (found.data?.name ?? '').trim() || 'Spotify playlist';
-      const created = await playlistOps.importTracks(name, tracks);
+      const created = await playlistOps.importTracks(name, tracks, String(found.data?.cover ?? ''));
       if (!created.ok) {
         setError(created.error ?? 'Could not save the playlist.');
         return;
