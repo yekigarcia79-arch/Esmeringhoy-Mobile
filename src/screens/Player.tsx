@@ -362,7 +362,7 @@ export function PlayerScreen({
                 accessibilityRole="button"
                 accessibilityLabel="Dismiss player"
                 style={styles.trackAction}>
-                <Icon name="x" size={22} tint={color.ink} />
+                <Icon name="x" size={21} strokeWidth={2.9} tint={color.ink} />
               </Press>
               <Press
                 onPress={() => track && onMenu(track)}
@@ -370,7 +370,7 @@ export function PlayerScreen({
                 accessibilityRole="button"
                 accessibilityLabel="Add or save this track"
                 style={[styles.trackAction, styles.trackAdd]}>
-                <Icon name="plus" size={20} tint={color.ink} />
+                <Icon name="plus" size={17} strokeWidth={2.9} tint={color.ink} />
               </Press>
             </View>
 
@@ -651,9 +651,9 @@ const styles = StyleSheet.create({
   trackArtist: { color: 'rgba(255,255,255,0.6)', fontSize: 13 },
   trackAction: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   trackAdd: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth * 2,
     borderColor: 'rgba(255,255,255,0.5)',
   },
