@@ -227,6 +227,33 @@ const cloudDownloadNode: IconNode = [
     ['path', { "d": "m9 18 3 3 3-3" }],
 ];
 
+const videoNode: IconNode = [
+    ['path', { "d": "M16 13l5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" }],
+    ['rect', { "x": "2", "y": "6", "width": "14", "height": "12", "rx": "2" }],
+];
+
+const shareNode: IconNode = [
+    ['circle', { "cx": "18", "cy": "5", "r": "3" }],
+    ['circle', { "cx": "6", "cy": "12", "r": "3" }],
+    ['circle', { "cx": "18", "cy": "19", "r": "3" }],
+    ['line', { "x1": "8.59", "y1": "13.51", "x2": "15.42", "y2": "17.49" }],
+    ['line', { "x1": "15.41", "y1": "6.51", "x2": "8.59", "y2": "10.49" }],
+];
+
+const castNode: IconNode = [
+    ['path', { "d": "M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" }],
+    ['path', { "d": "M2 12a9 9 0 0 1 8 8" }],
+    ['path', { "d": "M2 16a5 5 0 0 1 4 4" }],
+    ['line', { "x1": "2", "y1": "20", "x2": "2.01", "y2": "20" }],
+];
+
+const expandNode: IconNode = [
+    ['path', { "d": "M15 3h6v6" }],
+    ['path', { "d": "M9 21H3v-6" }],
+    ['path', { "d": "M21 3l-7 7" }],
+    ['path', { "d": "M3 21l7-7" }],
+];
+
 export const ICONS = {
   "heart": heartNode,
   "clock": clockNode,
@@ -264,6 +291,10 @@ export const ICONS = {
   "arrow-down": arrowDownNode,
   "check": checkNode,
   "cloud-download": cloudDownloadNode,
+  "video": videoNode,
+  "share": shareNode,
+  "cast": castNode,
+  "expand": expandNode,
 };
 
 export type IconName = keyof typeof ICONS;

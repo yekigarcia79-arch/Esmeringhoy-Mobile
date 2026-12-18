@@ -503,6 +503,7 @@ function Shell(): React.JSX.Element {
                 onLyrics={() => openOverlay('lyrics')}
                 onQueue={() => openOverlay('queue')}
                 onClose={closeOverlay}
+                onMenu={openMenu}
               />
             ) : null}
             {overlay === 'lyrics' ? (
