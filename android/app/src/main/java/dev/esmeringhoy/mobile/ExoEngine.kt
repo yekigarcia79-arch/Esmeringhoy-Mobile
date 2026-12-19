@@ -11,7 +11,7 @@ import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -55,6 +55,17 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         // The next queued track is fetched this early so it is on disk before
         // the current one ends.
         private const val PREFETCH_WINDOW_MS = 40_000L
+        // Signed googlevideo URLs are good for about six hours; three leaves
+        // room for clock skew and for YouTube shortening one.
+        private const val URL_TTL_MS = 3L * 60 * 60 * 1000
+        // Two tracks ahead: enough that a skip is always local, few enough
+        // that the cache is not spent on music nobody asked for.
+        private const val PREFETCH_AHEAD = 2
+        private const val PREFETCH_KEY = "_ahead"
+        private const val WARM_LIMIT = 12
+        // A 6 MB track is six windows; past this the URL is not coming back
+        // and the row should settle on how much did arrive.
+        private const val DOWNLOAD_REFRESH_LIMIT = 24
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -70,8 +81,32 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     @Volatile private var token: String? = null
     @Volatile private var visitorData: String? = null
     // Signed CDN URLs, one resolve each and valid for hours: keeping them turns
-    // a repeat tap into a connect instead of a handshake with YouTube.
-    private val urls = java.util.concurrent.ConcurrentHashMap<String, String>()
+    // a repeat tap into a connect instead of a handshake with YouTube. They are
+    // also written to disk, because the expensive part of a cold start is the
+    // very first tap: without this the app pays two YouTube round trips before
+    // any audio can be requested.
+    private val urls = java.util.concurrent.ConcurrentHashMap<String, Signed>()
+
+    /** When a URL was minted. Signed googlevideo URLs die around six hours. */
+    private class Signed(val url: String, val at: Long)
+
+    private val resolveFile = File(context.filesDir, "resolve-cache.json")
+
+    // One download at a time. This is a phone on a phone's connection: a queue
+    // of parallel fetches would make playback (which shares the link) slower,
+    // not faster.
+    private val downloadQueue = java.util.concurrent.ConcurrentLinkedDeque<Job>()
+    private val downloadRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    // Ids being fetched right now, so the play path, the prefetch and a manual
+    // download cannot write the same part file at once.
+    private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Per-batch progress: a playlist download reports its own count instead of
+    // guessing from other batches running at the same time.
+    private val batches = java.util.concurrent.ConcurrentHashMap<String, Batch>()
+
+    private class Job(val videoId: String, val key: String)
+    private class Batch(val total: Int, val done: Int, val failed: Int)
+
     @Volatile private var streaming = false
     @Volatile private var streamRetries = 0
     @Volatile private var volume = 0.7f
@@ -84,6 +119,10 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     @Volatile private var durMs: Long = 0
     @Volatile private var advancing = false
     private var tickCount = 0
+    // Wall clock of the last tap, so the log can say how long the first note
+    // took. A number in logcat is the only way to know a change helped.
+    @Volatile private var loadStartedAt = 0L
+    @Volatile private var reportedAudio = true
 
     // Bumped on every load/stop; a download that sees a newer generation
     // abandons its part file.
@@ -93,9 +132,68 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     // every ten seconds inside it.
     @Volatile private var prefetchFor: String? = null
     @Volatile private var prefetchAt = 0L
-    private val prefetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    // The order the app expects to play next, handed over on every start of a
+    // list. Empty means nothing is known and the server's nextId is used.
+    @Volatile private var prefetchChain: List<String> = emptyList()
 
     private val tracksDir = File(context.filesDir, "tracks").apply { mkdirs() }
+
+    init {
+        loadResolves()
+    }
+
+    /**
+     * Signed URLs and the visitor identity survive a restart.
+     *
+     * A cold start used to pay two YouTube round trips — visitor identity,
+     * then the player call — before ExoPlayer could touch a byte of audio.
+     * Both stay valid for hours and are bound to this handset, so they are
+     * worth keeping in a file next to the tracks.
+     */
+    private fun loadResolves() {
+        try {
+            if (!resolveFile.exists()) return
+            val doc = JSONObject(resolveFile.readText())
+            doc.optString("visitorData").takeIf { it.isNotEmpty() }?.let { visitorData = it }
+            // The storage limit is the listener's choice, so it outlives the
+            // process: a chip that forgets what it was told is not a control.
+            doc.optLong("limitBytes", 0L).takeIf { it > 0 }?.let { tracksLimit = it }
+            val saved = doc.optJSONObject("urls") ?: return
+            val cutoff = System.currentTimeMillis() - URL_TTL_MS
+            val keys = saved.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val entry = saved.optJSONObject(id) ?: continue
+                val at = entry.optLong("at", 0L)
+                val url = stripRangeWindow(entry.optString("url", ""))
+                if (url.isEmpty() || at < cutoff) continue
+                urls[id] = Signed(url, at)
+            }
+            android.util.Log.i("ExoEngine", "resolved ${urls.size} warm URLs from disk")
+        } catch (error: Throwable) {
+            android.util.Log.w("ExoEngine", "resolve cache unreadable", error)
+        }
+    }
+
+    /** Called from the command thread only; the map is read on any thread. */
+    private fun saveResolves() {
+        try {
+            val list = JSONObject()
+            val cutoff = System.currentTimeMillis() - URL_TTL_MS
+            for ((id, signed) in urls) {
+                if (signed.at < cutoff) continue
+                list.put(id, JSONObject().put("url", signed.url).put("at", signed.at))
+            }
+            val doc = JSONObject()
+                .put("visitorData", visitorData ?: "")
+                .put("limitBytes", tracksLimit)
+                .put("urls", list)
+            resolveFile.writeText(doc.toString())
+        } catch (error: Throwable) {
+            android.util.Log.w("ExoEngine", "resolve cache write failed", error)
+        }
+    }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -134,10 +232,22 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     }
 
     private fun build(): ExoPlayer {
-        val http = OkHttpDataSource.Factory(httpClient).apply {
+        // The player reads through EsmStreamSource, not straight from the URL
+        // the API handed out: the CDN serves one megabyte per signed URL, so a
+        // bare connection stops a minute into every track that is not already
+        // downloaded.
+        val http = DefaultHttpDataSource.Factory().apply {
             setUserAgent(USER_AGENT)
+            setConnectTimeoutMs(15_000)
+            setReadTimeoutMs(60_000)
+            setAllowCrossProtocolRedirects(true)
             token?.let { setDefaultRequestProperties(mapOf("authorization" to "Bearer $it")) }
         }
+        val stream = EsmStreamSource.Factory(
+            http,
+            ::fetchStreamUrl,
+            { track?.optString("videoId").orEmpty() },
+        )
 
         // Local files skip the network; the cache only matters for the
         // streaming fallback and for partial reads while a file is written.
@@ -158,12 +268,16 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
 
         val cached = CacheDataSource.Factory()
             .setCache(store)
-            .setUpstreamDataSourceFactory(http)
+            .setUpstreamDataSourceFactory(stream)
             .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(store))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
+        // bufferForPlayback is what a tap waits for: the old 1 s default is
+        // the difference between a press that answers and one that hangs.
+        // Half a second of audio is enough to start cleanly, and a rebuffer
+        // gets a full second so a wobbling link does not stutter twice.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 120_000, 1_000, 2_000)
+            .setBufferDurationsMs(15_000, 60_000, 500, 1_000)
             .build()
 
         // DefaultDataSource is what routes file:// items to the file source and
@@ -193,6 +307,15 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (status != "loading" && status != "idle") {
                     status = if (isPlaying) "playing" else "paused"
+                }
+                if (isPlaying && !reportedAudio) {
+                    reportedAudio = true
+                    val took = System.currentTimeMillis() - loadStartedAt
+                    android.util.Log.i("ExoEngine", "first audio after ${took}ms")
+                    // Prefetch starts only once this track is audible. Started
+                    // any earlier it competes with the start for the phone's
+                    // one connection and turns a fast tap into a slow one.
+                    io.execute { scheduleAhead(track?.optString("videoId").orEmpty()) }
                 }
                 emitPosition()
             }
@@ -244,6 +367,8 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             track = json
             status = "loading"
             posMs = 0
+            loadStartedAt = System.currentTimeMillis()
+            reportedAudio = false
             durMs = (json.optDouble("duration", 0.0) * 1000).toLong()
             EngineEvents.emit(
                 "player:track-changed",
@@ -277,7 +402,9 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             return
         }
 
-        stream(videoId)
+        // Already on the command thread: go straight to the resolve instead of
+        // queueing behind whatever else is waiting there.
+        streamOnIo(videoId)
     }
 
     /**
@@ -287,13 +414,157 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     fun warmUrls(tracksJson: String) {
         io.execute {
             val list = runCatching { JSONArray(tracksJson) }.getOrNull() ?: return@execute
-            for (index in 0 until minOf(list.length(), 8)) {
+            for (index in 0 until minOf(list.length(), WARM_LIMIT)) {
                 val id = list.optJSONObject(index)?.optString("videoId").orEmpty()
                 if (id.isEmpty() || urls.containsKey(id)) continue
                 if (File(tracksDir, "$id.m4a").length() > 0) continue
                 fetchStreamUrl(id)
             }
         }
+    }
+
+    // ------------------------------------------------------------ downloads
+    /**
+     * Downloads a list of tracks to this device.
+     *
+     * Each call is its own batch under `key`, so the playlist row that asked
+     * for one reports its own count while other downloads and prefetches run
+     * underneath it. Progress arrives as `download:progress` and ends with
+     * `download:done`, both carrying `{key, done, total, failed}`.
+     */
+    fun downloadTracks(json: String, key: String) {
+        val ids = idsFrom(json)
+        if (ids.isEmpty()) return
+        val unique = ids.distinct()
+        val already = unique.count { File(tracksDir, "$it.m4a").length() > 0 }
+        startBatch(key, unique.size, already)
+        if (already >= unique.size) return
+        for (id in unique) {
+            if (File(tracksDir, "$id.m4a").length() > 0) continue
+            downloadQueue.addLast(Job(id, key))
+        }
+        pump()
+    }
+
+    /**
+     * The tracks a skip would land on, in order.
+     *
+     * Recorded only: the fetch starts when the current track is audible, so a
+     * prefetch can never be the reason a tap is slow.
+     */
+    fun setPrefetch(json: String) {
+        prefetchChain = idsFrom(json)
+    }
+
+    /** Ids whose audio is on this device, as a JSON array. */
+    fun downloadedIds(): String {
+        val list = JSONArray()
+        tracksDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".m4a") && file.length() > 0) {
+                list.put(file.name.removeSuffix(".m4a"))
+            }
+        }
+        return list.toString()
+    }
+
+    /** Deletes the files for these ids; answers how many tracks went. */
+    fun removeTracks(json: String): Double {
+        val ids = idsFrom(json)
+        var removed = 0.0
+        for (id in ids) {
+            if (File(tracksDir, "$id.m4a").delete()) removed += 1.0
+            File(tracksDir, "$id.part").delete()
+        }
+        return removed
+    }
+
+    private fun idsFrom(json: String): List<String> {
+        val list = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        val ids = ArrayList<String>(list.length())
+        for (index in 0 until list.length()) {
+            val item = list.opt(index)
+            val id = when (item) {
+                is String -> item
+                is JSONObject -> item.optString("videoId")
+                else -> ""
+            }
+            if (id.isNotEmpty()) ids.add(id)
+        }
+        return ids
+    }
+
+    private fun scheduleAhead(current: String) {
+        if (prefetchChain.isEmpty()) return
+        val wanted = prefetchChain
+            .filter { it != current && File(tracksDir, "$it.m4a").length() == 0L }
+            .take(PREFETCH_AHEAD)
+        if (wanted.isEmpty()) return
+        for (id in wanted.asReversed()) {
+            // Front of the queue: the very next track matters more than the
+            // tail of a playlist download that is already in progress.
+            downloadQueue.addFirst(Job(id, PREFETCH_KEY))
+        }
+        pump()
+    }
+
+    private fun startBatch(key: String, total: Int, done: Int) {
+        val payload = JSONObject()
+            .put("key", key)
+            .put("done", done)
+            .put("total", total)
+            .put("failed", 0)
+        if (done >= total) {
+            EngineEvents.emit("download:done", payload.toString())
+            batches.remove(key)
+            return
+        }
+        batches[key] = Batch(total, done, 0)
+        EngineEvents.emit("download:progress", payload.toString())
+    }
+
+    private fun finish(key: String, failed: Boolean) {
+        val batch = batches[key] ?: return
+        val done = batch.done + 1
+        val failures = batch.failed + if (failed) 1 else 0
+        val payload = JSONObject()
+            .put("key", key)
+            .put("done", done)
+            .put("total", batch.total)
+            .put("failed", failures)
+        val complete = done + failures >= batch.total
+        EngineEvents.emit(if (complete) "download:done" else "download:progress", payload.toString())
+        if (complete) batches.remove(key) else batches[key] = Batch(batch.total, done, failures)
+    }
+
+    private fun pump() {
+        if (!downloadRunning.compareAndSet(false, true)) return
+        io.execute { runQueue() }
+    }
+
+    private fun runQueue() {
+        while (true) {
+            val job = downloadQueue.pollFirst() ?: break
+            if (!inFlight.add(job.videoId)) {
+                // The play path is already fetching this id; it is not this
+                // batch's failure to report.
+                finish(job.key, false)
+                continue
+            }
+            var ok = false
+            try {
+                // strict=false: a download belongs to the user's request, not
+                // to whichever track happens to be playing, so a new load must
+                // not abandon it half written.
+                ok = ensureCached(loadGeneration.get(), job.videoId, discardOnAbort = false, strict = false) != null
+            } catch (error: Throwable) {
+                android.util.Log.w("ExoEngine", "download ${job.videoId} failed", error)
+            } finally {
+                inFlight.remove(job.videoId)
+            }
+            finish(job.key, !ok)
+        }
+        downloadRunning.set(false)
+        if (downloadQueue.isNotEmpty()) pump()
     }
 
     /**
@@ -303,12 +574,17 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
      * proxy resets long connections, and re-fetching a whole track for one
      * dropped chunk is what made playback feel slow.
      */
-    private fun ensureCached(generation: Long, videoId: String, discardOnAbort: Boolean = true): File? {
+    private fun ensureCached(
+        generation: Long,
+        videoId: String,
+        discardOnAbort: Boolean = true,
+        strict: Boolean = true,
+    ): File? {
         File(tracksDir, "$videoId.m4a").takeIf { it.length() > 0 }?.let { return it }
 
         val part = File(tracksDir, "$videoId.part")
-        val complete = download(generation, videoId, part)
-        if (generation != loadGeneration.get()) {
+        val complete = download(generation, videoId, part, strict)
+        if (strict && generation != loadGeneration.get()) {
             // A prefetch keeps its part file so the next attempt resumes it.
             if (discardOnAbort) part.delete()
             return null
@@ -327,17 +603,17 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     }
 
     /**
-     * Warms the next queued track in the final 40 s of the current one. The
-     * server owns the queue, so the id comes from /api/state (`nextId`), and
-     * every downloaded file goes through the same cache limit and resume path.
+     * Last-minute safety net for playback the app did not drive (the media
+     * panel's next button, a queue built by the server): in the final 40 s of
+     * a track, fetch whatever the server says comes next.
      *
-     * shortcut: prefetch only covers the plain queue (the server sends no
-     * nextId while a playlist or shuffle owns playback), <add playlist
-     * prefetching when the server exposes its next track there too>.
+     * The app-driven chain in [scheduleAhead] is the fast path and already
+     * runs when a track starts, so this mostly covers the plain queue.
      */
     private fun maybePrefetch() {
         val current = track?.optString("videoId").orEmpty()
         if (current.isEmpty() || durMs <= 0) return
+        if (prefetchChain.isNotEmpty()) return
         val remaining = durMs - posMs
         if (remaining > PREFETCH_WINDOW_MS || remaining <= 0) return
         val now = System.currentTimeMillis()
@@ -351,12 +627,12 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         val next = fetchNextId() ?: return
         if (next.isEmpty() || next == current) return
         if (File(tracksDir, "$next.m4a").length() > 0) return
-        if (!prefetching.add(next)) return
+        if (!inFlight.add(next)) return
         try {
-            val file = ensureCached(loadGeneration.get(), next, discardOnAbort = false)
+            val file = ensureCached(loadGeneration.get(), next, discardOnAbort = false, strict = false)
             if (file != null) android.util.Log.i("ExoEngine", "prefetched $next")
         } finally {
-            prefetching.remove(next)
+            inFlight.remove(next)
         }
     }
 
@@ -379,7 +655,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         }
     }
 
-    private fun download(generation: Long, videoId: String, part: File): Boolean {
+    private fun download(generation: Long, videoId: String, part: File, strict: Boolean = true): Boolean {
         var offset = if (part.exists()) part.length() else 0L
         var failures = 0
         // The proxy only ever serves the first megabyte of a track: the CDN
@@ -395,14 +671,18 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         try {
             java.io.FileOutputStream(part, true).use { out ->
                 while (true) {
-                    if (generation != loadGeneration.get()) {
+                    if (strict && generation != loadGeneration.get()) {
                         return false
                     }
                     var done = false
                     var stop = false
                     var retry = false
                     try {
-                        val source = direct ?: "$baseUrl/api/stream/$videoId?codec=aac"
+                        // Stripped here rather than at resolve time: a URL
+                        // restored from disk or from an older build still
+                        // carries the window that caps it at one megabyte.
+                        val source = direct?.let { stripRangeWindow(it) }
+                            ?: "$baseUrl/api/stream/$videoId?codec=aac"
                         val request = Request.Builder()
                             .url(source)
                             .header("user-agent", USER_AGENT)
@@ -425,13 +705,21 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                                 }.getOrNull().orEmpty()
                                 android.util.Log.w(
                                     "ExoEngine",
-                                    "stream HTTP ${response.code} at $offset: $why",
+                                    "stream HTTP ${response.code} at $offset " +
+                                        "(${if (direct == null) "proxy" else "cdn"}, " +
+                                        "cache=${response.header("cf-cache-status")}): $why",
                                 )
                                 // A signed URL expires (about six hours) and a
                                 // fresh one costs one request, so re-resolve
                                 // before giving the track up.
-                                if (refreshes < 12) {
+                                // One window is one megabyte. A fresh
+                                // signature for the same visitor is often the
+                                // same string, so the identity is dropped too:
+                                // a new session is what actually earns a URL
+                                // that will serve the next chunk.
+                                if (refreshes < DOWNLOAD_REFRESH_LIMIT) {
                                     refreshes++
+                                    visitorData = null
                                     direct = fetchStreamUrl(videoId, fresh = true)
                                     retry = direct != null
                                 }
@@ -453,6 +741,14 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                             failures = 0
                             val cr = response.header("content-range")
                                 ?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                            if (totalBytes < 0 && cr > 0) {
+                                android.util.Log.i(
+                                    "ExoEngine",
+                                    "chunk 1 from ${if (direct == null) "proxy" else "cdn"}: " +
+                                        "${response.code} ${response.header("content-range")} " +
+                                        "(${bytes.size} bytes)",
+                                )
+                            }
                             if (cr > 0) totalBytes = cr
                             if (response.code == 200) totalBytes = offset
                             if (totalBytes > 0 && offset >= totalBytes) done = true
@@ -462,7 +758,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                         // Connection reset mid-chunk: resume from `offset`.
                         failures++
                         android.util.Log.w("ExoEngine", "chunk failed at $offset ($failures)", error)
-                        if (refreshes < 12) {
+                        if (refreshes < DOWNLOAD_REFRESH_LIMIT) {
                             refreshes++
                             visitorData = null
                             direct = fetchStreamUrl(videoId, fresh = true)
@@ -502,16 +798,19 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     }
 
     private fun stream(videoId: String) {
-        io.execute {
-            val source = fetchStreamUrl(videoId) ?: "$baseUrl/api/stream/$videoId?codec=aac"
-            streaming = true
-            onMain {
-                val p = player ?: build()
-                p.setMediaItem(MediaItem.fromUri(source))
-                p.prepare()
-                p.playWhenReady = true
-                p.play()
-            }
+        io.execute { streamOnIo(videoId) }
+    }
+
+    private fun streamOnIo(videoId: String) {
+        val source = fetchStreamUrl(videoId)?.let { stripRangeWindow(it) }
+            ?: "$baseUrl/api/stream/$videoId?codec=aac"
+        streaming = true
+        onMain {
+            val p = player ?: build()
+            p.setMediaItem(MediaItem.fromUri(source))
+            p.prepare()
+            p.playWhenReady = true
+            p.play()
         }
     }
 
@@ -525,11 +824,21 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
      * file, which is why the download below can fetch every chunk.
      */
     private fun fetchStreamUrl(videoId: String, fresh: Boolean = false): String? {
-        if (!fresh) urls[videoId]?.let { return it }
+        if (!fresh) urls[videoId]?.takeIf { System.currentTimeMillis() - it.at < URL_TTL_MS }?.let {
+            return it.url
+        }
         urls.remove(videoId)
         val resolved = resolveOnDevice(videoId) ?: resolveViaServer(videoId)
-        if (resolved != null) urls[videoId] = resolved
+        if (resolved != null) {
+            urls[videoId] = Signed(resolved, System.currentTimeMillis())
+            persistResolves()
+        }
         return resolved
+    }
+
+    /** The file write is a few hundred bytes; it runs behind the resolve. */
+    private fun persistResolves() {
+        io.execute { saveResolves() }
     }
 
     private fun resolveOnDevice(videoId: String): String? {
@@ -567,7 +876,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                     for (i in 0 until formats.length()) {
                         val format = formats.optJSONObject(i) ?: continue
                         if (format.optInt("itag") != want) continue
-                        val url = format.optString("url", "")
+                        val url = stripRangeWindow(format.optString("url", ""))
                         if (url.isNotEmpty()) return url
                     }
                 }
@@ -577,6 +886,22 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             android.util.Log.w("ExoEngine", "player resolve failed for $videoId", error)
             null
         }
+    }
+
+    /**
+     * Drops the `range` the player API signed into the URL.
+     *
+     * adaptiveFormats can hand back a URL whose signature covers exactly one
+     * byte window (`&range=0-1048575`). Serving that window works, and every
+     * request past it — which is what a download does by definition — answers
+     * 403. The signature covers the file either way, so the window goes and
+     * the request's own Range header decides what comes back.
+     */
+    private fun stripRangeWindow(url: String): String {
+        if (url.isEmpty() || !url.contains("range=")) return url
+        val stripped = url.split('&').filterNot { it.startsWith("range=") }.joinToString("&")
+        android.util.Log.i("ExoEngine", "stripped the signed range window from the CDN URL")
+        return stripped
     }
 
     private fun obtainVisitorData(): String? {
@@ -663,6 +988,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         if (bytes <= 0) return false
         tracksLimit = bytes
         trimTracks(null)
+        io.execute { saveResolves() }
         return true
     }
 
@@ -769,7 +1095,12 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     }
 
     private fun doAdvance(cmd: String) {
-        val body = JSONObject().put("cmd", cmd).toString()
+        // One id per skip, shared by every retry of it: a connection reset
+        // after the server already advanced must not advance a second time.
+        val body = JSONObject()
+            .put("cmd", cmd)
+            .put("reqId", java.util.UUID.randomUUID().toString())
+            .toString()
         val request = Request.Builder()
             .url("$baseUrl/api/cmd")
             .post(body.toRequestBody("application/json".toMediaType()))
@@ -800,6 +1131,14 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         answer.use { response ->
             val text = response.body?.string().orEmpty()
             val current = JSONObject(text).optJSONObject("current")
+            // One line per skip: what was asked for, what came back, and which
+            // queue head follows. Two lines for one swipe is a double-fire.
+            android.util.Log.i(
+                "ExoEngineSkip",
+                "cmd=$cmd at=${System.currentTimeMillis()} -> " +
+                    "${current?.optString("title")} / ${current?.optString("videoId")} " +
+                    "next=${JSONObject(text).optJSONArray("queue")?.optJSONObject(0)?.optString("title")}",
+            )
             if (current == null || current.optString("videoId").isEmpty()) {
                 stop()
                 EngineEvents.emit(
@@ -846,3 +1185,4 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         track = null
     }
 }
+

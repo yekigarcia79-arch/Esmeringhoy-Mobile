@@ -163,6 +163,27 @@ class EsmEngineModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(null)
     }
 
+    /** Downloads a list of tracks; `key` names the batch in progress events. */
+    @ReactMethod
+    fun downloadTracks(tracksJson: String, key: String, promise: Promise) {
+        exo?.downloadTracks(tracksJson, key)
+        promise.resolve(null)
+    }
+
+    /** The order a skip would follow — prefetched while the current one plays. */
+    @ReactMethod
+    fun setPrefetch(tracksJson: String, promise: Promise) {
+        exo?.setPrefetch(tracksJson)
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun downloadedIds(promise: Promise) = promise.resolve(exo?.downloadedIds() ?: "[]")
+
+    @ReactMethod
+    fun removeTracks(tracksJson: String, promise: Promise) =
+        promise.resolve(exo?.removeTracks(tracksJson) ?: 0.0)
+
     @ReactMethod
     fun preloadTargets(tracksJson: String, promise: Promise) {
         engine?.preloadTargets(tracksJson)
@@ -228,4 +249,4 @@ class EsmEngineModule(private val reactContext: ReactApplicationContext) :
         const val EVENT_NAME = "EsmEngineEvent"
         private const val TAG = "EsmEngine"
     }
-}
+}
