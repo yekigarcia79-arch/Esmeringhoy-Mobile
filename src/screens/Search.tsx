@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { cmd, content, type Artist, type Track } from '../services/api';
 import { color, radius, space, type } from '../theme/theme';
@@ -35,27 +35,54 @@ export function SearchScreen({
   const [ranFor, setRanFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recent, setRecent] = useState<Track[]>([]);
+  const [focused, setFocused] = useState(false);
+
+  // The newest thing typed, and whether a request is already out. Typing
+  // fires a search by itself, so without both of these a slow answer for
+  // "hong" could land after the answer for "hongkong" and put the wrong list
+  // under a box that no longer says that.
+  const latest = useRef('');
+  const inflight = useRef(false);
 
   const run = useCallback(async (raw: string) => {
     const value = raw.trim();
-    if (!value) return;
-    setBusy(true);
-    setRanFor(value);
-    setError(null);
+    latest.current = value;
+    if (!value) {
+      // Emptying the field clears the answer instead of leaving the last one
+      // on screen under a box that no longer describes it.
+      setTracks(null);
+      setArtistHit(null);
+      setRanFor(null);
+      setError(null);
+      return;
+    }
+    // One request at a time: the loop below walks to whatever is typed next,
+    // so a half-typed word never blocks the word it became.
+    if (inflight.current) return;
+    inflight.current = true;
     try {
-      // Server-side search: the same dispatch the desktop uses, so the result
-      // set and the artist hit match it exactly.
-      const res = await cmd('search', { q: value });
-      if (!res.ok) {
-        // A failed call is not an empty catalogue; say so and offer a retry.
-        setTracks([]);
-        setArtistHit(null);
-        setError(res.error ?? `Search failed (${res.status})`);
-        return;
+      let target = value;
+      while (target) {
+        setBusy(true);
+        setRanFor(target);
+        setError(null);
+        // Server-side search: the same dispatch the desktop uses, so the
+        // result set and the artist hit match it exactly.
+        const res = await cmd('search', { q: target });
+        if (res.ok) {
+          setTracks(res.data?.results ?? []);
+          setArtistHit(res.data?.artistHit ?? null);
+        } else {
+          // A failed call is not an empty catalogue; say so and offer a retry.
+          setTracks([]);
+          setArtistHit(null);
+          setError(res.error ?? `Search failed (${res.status})`);
+        }
+        const next = latest.current;
+        target = next && next !== target ? next : '';
       }
-      setTracks(res.data?.results ?? []);
-      setArtistHit(res.data?.artistHit ?? null);
     } finally {
+      inflight.current = false;
       setBusy(false);
     }
   }, []);
@@ -71,6 +98,20 @@ export function SearchScreen({
       alive = false;
     };
   }, [visible]);
+
+  // Typing searches. The keyboard's search key still fires immediately; this
+  // is what keeps a half-typed query from sitting on a blank screen.
+  const runRef = useRef(run);
+  runRef.current = run;
+  useEffect(() => {
+    const value = query.trim();
+    if (!value || value === ranFor) return undefined;
+    // A search now answers with fifty tracks from the same radio graph, which
+    // costs a couple of requests: long enough that typing does not fire one
+    // per letter, short enough that it still feels like typing.
+    const timer = setTimeout(() => void runRef.current(value), 400);
+    return () => clearTimeout(timer);
+  }, [query, ranFor]);
 
   useEffect(() => {
     if (!initialQuery || !initialQuery.trim()) return;
@@ -91,31 +132,51 @@ export function SearchScreen({
 
   return (
     <ScreenScroll>
-      <Header title="Search" eyebrow="Catalogue" />
+      <Header title="Search" />
 
-      <View style={styles.box}>
-        <Icon name="search" size={18} tint={color.inkDim} />
-        <TextInput
-          style={styles.input}
-          placeholder="Tracks, artists, albums"
-          placeholderTextColor={color.inkDim}
-          value={query}
-          onChangeText={setQuery}
-          onSubmitEditing={() => void run(query)}
-          returnKeyType="search"
-          autoCorrect={false}
-          autoCapitalize="none"
-          selectionColor={color.ink}
-          accessibilityLabel="Search tracks, artists and albums"
-        />
+      {/* The iOS search field: a filled rounded pill that sits a step above
+          the canvas, a heavy magnifier, and a Cancel that appears with the
+          keyboard instead of a label that is always there. */}
+      <View style={styles.searchRow}>
+        <View style={[styles.box, focused && styles.boxFocused]}>
+          <Icon name="search" size={20} strokeWidth={2.8} tint={color.inkMuted} />
+          <TextInput
+            style={styles.input}
+            placeholder="Tracks, artists, albums"
+            placeholderTextColor={color.inkDim}
+            value={query}
+            onChangeText={setQuery}
+            onSubmitEditing={() => void run(query)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            returnKeyType="search"
+            autoCorrect={false}
+            autoCapitalize="none"
+            selectionColor={color.ink}
+            accessibilityLabel="Search tracks, artists and albums"
+          />
+          {query.length > 0 ? (
+            <Press
+              onPress={clear}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              style={styles.clear}>
+              <Icon name="x" size={13} strokeWidth={3} tint={color.onAccent} />
+            </Press>
+          ) : null}
+        </View>
         {query.length > 0 ? (
           <Press
-            onPress={clear}
-            hitSlop={10}
+            onPress={() => {
+              clear();
+              setFocused(false);
+              Keyboard.dismiss();
+            }}
+            hitSlop={12}
             accessibilityRole="button"
-            accessibilityLabel="Clear search"
-            style={styles.clear}>
-            <Icon name="x" size={14} tint={color.inkMuted} />
+            accessibilityLabel="Cancel the search">
+            <Text style={styles.cancel}>Cancel</Text>
           </Press>
         ) : null}
       </View>
@@ -145,7 +206,7 @@ export function SearchScreen({
       ) : null}
 
       {!busy && !error && tracks && tracks.length > 0 ? (
-        <Section title={`${tracks.length} RESULTS`}>
+        <Section title={`${tracks.length} ${tracks.length === 1 ? 'RESULT' : 'RESULTS'}`}>
           <TrackList
             tracks={tracks}
             onPlay={onPlay}
@@ -158,7 +219,7 @@ export function SearchScreen({
       {!busy && error ? (
         <Section title="SEARCH FAILED">
           <EmptyState
-            icon="cloud-download"
+            icon="search"
             title="Could not search"
             body={error}
             action="Try again"
@@ -204,25 +265,29 @@ export function SearchScreen({
 }
 
 const styles = StyleSheet.create({
+  searchRow: { marginTop: space.xl, flexDirection: 'row', alignItems: 'center', gap: space.md },
   box: {
-    marginTop: space.xl,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
-    paddingHorizontal: space.md,
+    paddingHorizontal: space.lg,
     height: 50,
     borderRadius: radius.md,
-    backgroundColor: color.surface,
+    backgroundColor: color.surfaceRaised,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: color.lineStrong,
+    borderColor: color.line,
   },
-  input: { flex: 1, color: color.ink, ...type.body, padding: 0 },
+  boxFocused: { borderColor: color.lineStrong, backgroundColor: color.surfaceHigh },
+  input: { flex: 1, color: color.ink, fontSize: 16.5, fontWeight: '600', padding: 0 },
+  cancel: { ...type.headline, color: color.inkMuted, fontWeight: '700' },
   clear: {
-    width: 24,
-    height: 24,
+    width: 22,
+    height: 22,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: color.wash,
+    backgroundColor: color.inkDim,
   },
 });
+

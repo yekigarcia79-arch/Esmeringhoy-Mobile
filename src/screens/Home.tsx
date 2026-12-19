@@ -204,13 +204,13 @@ export function HomeScreen({
         </Section>
       ) : null}
 
-      {countryArtists.length > 0 ? (
+      {followed.length === 0 && countryArtists.length > 0 ? (
         <Section title={catalog?.countryName ?? 'YOUR COUNTRY'}>
           <ArtistRail artists={countryArtists.slice(0, 8)} onPick={artist => void openArtist(artist)} />
         </Section>
       ) : null}
 
-      {globalArtists.length > 0 ? (
+      {followed.length === 0 && globalArtists.length > 0 ? (
         <Section title="GLOBAL ARTISTS">
           <ArtistRail artists={globalArtists.slice(0, 8)} onPick={artist => void openArtist(artist)} />
         </Section>
