@@ -415,6 +415,23 @@ export const content = {
     get<{ track?: Track }>(`/api/track/${videoId}`, { 'cache-control': 'no-cache' }),
   importSpotify: (url: string) => post<ImportRows>('/api/import/spotify', { url }),
   importMatch: (rows: unknown) => post<{ tracks?: Track[] }>('/api/import/match', { rows }),
+  // A song's own id is usually an art track — the cover encoded as a still.
+  // This asks the backend for the music video of it, and back again for the
+  // audio track behind a video.
+  videoFind: (track: Track) =>
+    get<{ track?: Track | null }>(
+      `/api/videofind?title=${encodeURIComponent(track.title || '')}` +
+        `&artist=${encodeURIComponent(track.artist || '')}` +
+        `&id=${encodeURIComponent(track.videoId)}` +
+        `&dur=${encodeURIComponent(String(track.duration || 0))}`,
+      { 'cache-control': 'no-cache' },
+    ),
+  songFind: (track: Track) =>
+    get<{ track?: Track | null }>(
+      `/api/songfind?title=${encodeURIComponent(track.title || '')}` +
+        `&artist=${encodeURIComponent(track.artist || '')}`,
+      { 'cache-control': 'no-cache' },
+    ),
 };
 
 // ------------------------------------------------------------------- cmd

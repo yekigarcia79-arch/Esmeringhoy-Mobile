@@ -10,5 +10,5 @@ class EsmEnginePackage : ReactPackage {
         listOf(EsmEngineModule(reactContext), SecureStoreModule(reactContext))
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
-        emptyList()
+        listOf(EsmVideoViewManager())
 }

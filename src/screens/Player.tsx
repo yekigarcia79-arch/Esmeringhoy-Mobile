@@ -12,9 +12,11 @@ import {
 } from 'react-native';
 
 import { content, player, type Track } from '../services/api';
-import { formatTime } from '../services/engine';
+import { engine, formatTime } from '../services/engine';
+import * as video from '../services/video';
 import { useProgress } from '../playback';
 import { artworkLadder } from '../components/Artwork';
+import { VideoSurface } from '../components/VideoSurface';
 import { shareUrl } from '../services/share';
 import { Icon } from '../components/Icon';
 import { Press } from '../components/Press';
@@ -92,6 +94,7 @@ function useReducedMotion(): boolean {
 
 export function PlayerScreen({
   now,
+  onPlay,
   onToggle,
   onNext,
   onPrevious,
@@ -109,7 +112,8 @@ export function PlayerScreen({
   onClose: () => void;
   onMenu: (track: Track) => void;
 }): React.JSX.Element {
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
+  const videoWidth = Math.max(200, width - space.xl * 2);
   const { pos, duration } = useProgress();
   const track = now.track;
   const playing = now.state === 'playing';
@@ -197,6 +201,14 @@ export function PlayerScreen({
   const [note, setNote] = useState<string | null>(null);
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Watching the music video instead of the art track. The video is a
+  // different upload, so this is a track swap with the position carried
+  // over — the same thing the desktop client does.
+  const [videoMode, setVideoMode] = useState(false);
+  const [videoBusy, setVideoBusy] = useState(false);
+  const [videoFor, setVideoFor] = useState('');
+  const videoForRef = useRef('');
+
   useEffect(() => {
     setShuffleOn(shuffle);
     setRepeatMode(repeat);
@@ -236,9 +248,69 @@ export function PlayerScreen({
   // There is no in-app video renderer: the engine decodes audio only, so the
   // switch hands the same video to YouTube rather than pretending.
   const switchToVideo = useCallback(async () => {
-    if (!track) return;
-    await Linking.openURL(`https://www.youtube.com/watch?v=${track.videoId}`).catch(() => undefined);
-  }, [track]);
+    if (!track || videoBusy) return;
+
+    if (videoMode) {
+      // Back to the song: the paired audio track when one is known, a
+      // catalogue lookup when it is not.
+      const back = video.pairedAudio(track.videoId) ?? (await video.findSong(track));
+      if (!back) {
+        say('No separate track for this video');
+        return;
+      }
+      const at = pos;
+      videoForRef.current = '';
+      setVideoMode(false);
+      onPlay(back);
+      carryTo(at);
+      return;
+    }
+
+    setVideoBusy(true);
+    say('Finding the video…');
+    let found: Track | null = null;
+    try {
+      found = await video.findVideo(track);
+    } finally {
+      setVideoBusy(false);
+    }
+    if (!found) {
+      say('Could not find a music video for this track');
+      return;
+    }
+    video.rememberPair(found.videoId, track);
+    const at = pos;
+    videoForRef.current = found.videoId;
+    setVideoFor(found.videoId);
+    setVideoMode(true);
+    onPlay(found);
+    carryTo(at);
+  }, [onPlay, pos, say, track, videoBusy, videoMode]);
+
+  // A new track is a new picture: the video belongs to the upload it was
+  // found for, so anything else ends watching. The id is held in a ref
+  // because it is set a beat before the player's own track catches up —
+  // comparing against the live track on the next render would end watching
+  // the moment it began.
+  useEffect(() => {
+    const id = track?.videoId;
+    if (!id) return;
+    if (videoForRef.current && id !== videoForRef.current) {
+      videoForRef.current = '';
+      setVideoFor('');
+      setVideoMode(false);
+    }
+  }, [track?.videoId]);
+
+  // The engine opens the new upload at zero; the song was somewhere else.
+  // A second attempt lands after the stream is prepared, which is when a
+  // seek to a cold player would otherwise be dropped.
+  const carryTo = useCallback((at: number) => {
+    if (at <= 1) return;
+    void engine.seek(at);
+    const timer = setTimeout(() => void engine.seek(at), 900);
+    return () => clearTimeout(timer);
+  }, []);
 
   // Android has no public API for an output-device picker, so this opens the
   // system's own audio settings, which is where the route lives.
@@ -328,7 +400,18 @@ export function PlayerScreen({
           </View>
 
           <View style={[styles.middle, compact && styles.middleCompact]}>
-            {line ? (
+            {videoMode ? (
+              // The picture takes the top of the queue, the way a video does in
+              // every player: one 16:9 frame, its own edges, the words below it
+              // rather than over it.
+              <View
+                style={[
+                  styles.videoPanel,
+                  { width: videoWidth, height: Math.round((videoWidth * 9) / 16) },
+                ]}>
+                <VideoSurface videoId={videoFor} position={pos} paused={!playing} />
+              </View>
+            ) : line ? (
               <Text style={[styles.lyricLine, compact && styles.lyricLineCompact]} numberOfLines={3}>
                 {line}
               </Text>
@@ -342,10 +425,12 @@ export function PlayerScreen({
               <Press
                 onPress={() => void switchToVideo()}
                 accessibilityRole="button"
-                accessibilityLabel="Switch to video on YouTube"
+                accessibilityLabel={videoMode ? 'Switch to the audio track' : 'Switch to the music video'}
                 style={styles.videoPill}>
-                <Icon name="video" size={15} tint={color.ink} />
-                <Text style={styles.videoPillText}>Switch to video</Text>
+                <Icon name={videoMode ? 'music-4' : 'video'} size={15} tint={color.ink} />
+                <Text style={styles.videoPillText}>
+                  {videoMode ? 'Switch to audio' : 'Switch to video'}
+                </Text>
               </Press>
             ) : null}
           </View>
@@ -577,6 +662,14 @@ function ArtworkSquare({ uri, label }: { uri?: string; label?: string }): React.
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#000' },
   scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.42)' },
+  // One framed picture, its own corners, black behind it so letterboxing is
+  // the frame rather than the wallpaper.
+  videoPanel: {
+    alignSelf: 'center',
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    backgroundColor: '#000',
+  },
   bottomFade: {
     position: 'absolute',
     left: 0,

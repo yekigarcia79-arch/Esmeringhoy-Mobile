@@ -16,6 +16,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import android.view.TextureView
 import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -90,6 +91,11 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     /** When a URL was minted. Signed googlevideo URLs die around six hours. */
     private class Signed(val url: String, val at: Long)
 
+    // Sound and picture, in the order they are worth having: the itags the
+    // music client offers for the same video, from the best it decodes down.
+    private val AUDIO_ITAGS = intArrayOf(140, 139, 251, 250, 249)
+    private val VIDEO_ITAGS = intArrayOf(136, 135, 134, 133, 160, 137, 248, 247, 278, 244, 243, 242)
+
     private val resolveFile = File(context.filesDir, "resolve-cache.json")
 
     // One download at a time. This is a phone on a phone's connection: a queue
@@ -118,6 +124,21 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     @Volatile private var posMs: Long = 0
     @Volatile private var durMs: Long = 0
     @Volatile private var advancing = false
+
+    // The picture: a second, muted player whose only job is to draw frames.
+    // Playback stays with [player]; the video is nudged onto its position.
+    @Volatile private var videoPlayer: ExoPlayer? = null
+    @Volatile private var videoView: TextureView? = null
+    // What the picture should be, kept even while no surface is attached: the
+    // view and the request arrive in either order.
+    @Volatile private var videoId: String? = null
+    @Volatile private var videoPos: Double = 0.0
+    @Volatile private var loadedVideo: String? = null
+    // Seeks are the expensive part of keeping a picture in step: each one
+    // flushes a decoder. One every second and a half, and only when the drift
+    // has become visible, keeps the two together without the video stuttering.
+    @Volatile private var lastSeekAt: Long = 0
+    private val videos = HashMap<String, Signed>()
     private var tickCount = 0
     // Wall clock of the last tap, so the log can say how long the first note
     // took. A number in logcat is the only way to know a change helped.
@@ -823,6 +844,40 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
      * from the handset's own connection produces a URL that serves the whole
      * file, which is why the download below can fetch every chunk.
      */
+    /** The picture behind a track, resolved by the site and kept briefly. */
+    private fun resolveVideoUrl(videoId: String, fresh: Boolean = false): String? {
+        if (!fresh) videos[videoId]?.takeIf { System.currentTimeMillis() - it.at < URL_TTL_MS }?.let {
+            return it.url
+        }
+        videos.remove(videoId)
+        val resolved = resolveOnDevice(videoId, VIDEO_ITAGS) ?: resolvePictureViaServer(videoId)
+        if (resolved != null) videos[videoId] = Signed(resolved, System.currentTimeMillis())
+        return resolved
+    }
+
+    private fun resolvePictureViaServer(videoId: String): String? {
+        if (token == null) return null
+        return try {
+            val request = Request.Builder()
+                .url("$baseUrl/api/stream-url/$videoId")
+                .header("user-agent", USER_AGENT)
+                .header("authorization", "Bearer $token")
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val why = runCatching { response.body?.string()?.take(120) }.getOrNull()
+                    android.util.Log.w("EsmVideo", "stream-url HTTP ${response.code}: $why")
+                    return null
+                }
+                val body = response.body?.string() ?: return null
+                JSONObject(body).optString("videoUrl", "").ifEmpty { null }
+            }
+        } catch (error: Throwable) {
+            android.util.Log.w("EsmVideo", "picture lookup failed", error)
+            null
+        }
+    }
+
     private fun fetchStreamUrl(videoId: String, fresh: Boolean = false): String? {
         if (!fresh) urls[videoId]?.takeIf { System.currentTimeMillis() - it.at < URL_TTL_MS }?.let {
             return it.url
@@ -841,7 +896,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         io.execute { saveResolves() }
     }
 
-    private fun resolveOnDevice(videoId: String): String? {
+    private fun resolveOnDevice(videoId: String, want: IntArray = AUDIO_ITAGS): String? {
         val vd = visitorData ?: obtainVisitorData()?.also { visitorData = it } ?: return null
         val client = JSONObject()
             .put("clientName", "VISIONOS")
@@ -872,7 +927,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                 val json = JSONObject(response.body?.string() ?: return null)
                 val formats = json.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
                     ?: return null
-                for (want in intArrayOf(140, 139, 251, 250, 249)) {
+                for (want in want) {
                     for (i in 0 until formats.length()) {
                         val format = formats.optJSONObject(i) ?: continue
                         if (format.optInt("itag") != want) continue
@@ -1062,6 +1117,125 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         status = "idle"
         posMs = 0
         track = null
+    }
+
+    // ---- video ---------------------------------------------------------
+
+    /** Where the picture is drawn. Null releases the video player entirely. */
+    fun attachVideoView(view: TextureView?) {
+        onMain {
+            videoView = view
+            if (view == null) {
+                videoPlayer?.setVideoTextureView(null)
+                return@onMain
+            }
+            videoPlayer?.setVideoTextureView(view)
+            // The request may have come while no surface existed.
+            videoId?.let { startVideo(it, videoPos) }
+        }
+    }
+
+    /**
+     * Start drawing the music video for a track.
+     *
+     * The video stream the API proxies carries no audio of its own — the sound
+     * keeps coming from [player]. That is why nothing here touches playback:
+     * it opens the picture, seeks it to where the song is, and plays it muted.
+     */
+    fun setVideo(id: String, positionSec: Double) {
+        videoId = id
+        videoPos = positionSec
+        onMain { if (videoView != null) startVideo(id, positionSec) }
+    }
+
+    private fun startVideo(id: String, positionSec: Double) {
+        val surface = videoView ?: return
+        videoPos = positionSec
+        val created = videoPlayer ?: newVideoPlayer().also { videoPlayer = it }
+        created.setVideoTextureView(surface)
+        if (loadedVideo != id) {
+            loadedVideo = id
+            // The picture URL is a network lookup, and this runs on the main
+            // thread: it goes to the command thread, and comes back here to
+            // hand the player something to open.
+            io.execute {
+                val url = resolveVideoUrl(id)
+                onMain {
+                    if (videoPlayer != created || loadedVideo != id) return@onMain
+                    if (url == null) {
+                        android.util.Log.w("EsmVideo", "no picture url for $id")
+                        return@onMain
+                    }
+                    created.setMediaItem(MediaItem.fromUri(url))
+                    created.prepare()
+                    lastSeekAt = android.os.SystemClock.elapsedRealtime()
+                    created.seekTo((positionSec.coerceAtLeast(0.0) * 1000).toLong())
+                    created.playWhenReady = true
+                }
+            }
+            return
+        }
+        created.playWhenReady = true
+    }
+
+    /**
+     * Keep the picture on the song: a seek when it has drifted past what the
+     * eye can forgive, and the same pause the audio is in.
+     */
+    fun syncVideo(positionSec: Double, paused: Boolean) {
+        videoPos = positionSec
+        onMain {
+            val created = videoPlayer ?: return@onMain
+            val target = (positionSec.coerceAtLeast(0.0) * 1000).toLong()
+            val now = android.os.SystemClock.elapsedRealtime()
+            val drift = kotlin.math.abs(created.currentPosition - target)
+            if (drift > 900 && now - lastSeekAt > 1500) {
+                lastSeekAt = now
+                created.seekTo(target)
+            }
+            if (created.playWhenReady == paused) created.playWhenReady = !paused
+        }
+    }
+
+    fun stopVideo() {
+        videoId = null
+        videoPos = 0.0
+        onMain { releaseVideo() }
+    }
+
+    private fun newVideoPlayer(): ExoPlayer {
+        val http = DefaultHttpDataSource.Factory().apply {
+            setUserAgent(USER_AGENT)
+            setConnectTimeoutMs(15_000)
+            setReadTimeoutMs(60_000)
+            setAllowCrossProtocolRedirects(true)
+            token?.let { setDefaultRequestProperties(mapOf("authorization" to "Bearer $it")) }
+        }
+        // The picture comes from the same kind of signed URL as the sound,
+        // and goes stale the same way. EsmStreamSource asks for a new one
+        // when the old is refused, so a long video does not stop halfway.
+        val stream = EsmStreamSource.Factory(
+            http,
+            { id: String, fresh: Boolean -> resolveVideoUrl(id, fresh) },
+            { videoId ?: "" },
+        )
+        return ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(stream))
+            .build()
+            .apply {
+                volume = 0f
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        android.util.Log.e("EsmVideo", "error ${error.errorCodeName}", error)
+                    }
+                })
+            }
+    }
+
+    private fun releaseVideo() {
+        videoPlayer?.release()
+        videoPlayer = null
+        loadedVideo = null
     }
 
     /**
