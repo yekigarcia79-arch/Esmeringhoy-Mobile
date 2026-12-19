@@ -448,12 +448,15 @@ export function Meter({
 const styles = StyleSheet.create({
   page: {
     paddingHorizontal: space.lg,
-    paddingTop: space.lg,
+    // The status bar already separates the content from the clock; the extra
+    // 16pt on top of it (and the 64pt header box under it) was the black band
+    // above every title.
+    paddingTop: space.sm,
     // Clears the mini player dock, which sits on top of the list's last row.
     paddingBottom: space.xxxl + space.xl,
   },
 
-  header: { flexDirection: 'row', alignItems: 'flex-end', gap: space.md, minHeight: 64 },
+  header: { flexDirection: 'row', alignItems: 'flex-end', gap: space.md, minHeight: 40 },
   headerText: { flex: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingBottom: 4 },
   eyebrow: { ...type.label, color: color.inkDim, marginBottom: space.xs },
@@ -487,7 +490,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: space.sm,
   },
-  sectionLabel: { ...type.label, color: color.inkDim },
+  sectionLabel: { ...type.label, color: color.inkMuted },
   sectionAction: { ...type.small, color: color.inkMuted },
 
   card: {

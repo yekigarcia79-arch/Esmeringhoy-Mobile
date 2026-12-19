@@ -1,29 +1,42 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
+import { Animated, PanResponder, StyleSheet, Text, View } from 'react-native';
 
 import type { Track } from '../services/api';
 import { useProgress } from '../playback';
-import { color, radius, space, type } from '../theme/theme';
+import { color, motion, radius, space, type } from '../theme/theme';
 import { Artwork } from './Artwork';
 import { Icon } from './Icon';
 import { Press } from './Press';
 
 /**
- * The dock above the tab bar. Slides in the first time a track loads and stays
- * mounted afterwards, so play/pause does not re-animate it.
+ * The dock above the tab bar.
+ *
+ * Swiping it sideways is a skip: right for the next track in the queue, left
+ * to go back. The gesture surface takes the touch on the way down instead of
+ * asking for it back halfway — a pan handler that negotiates with the Pressable
+ * underneath loses that race often enough on a real thumb to feel broken. The
+ * play/pause button sits outside the surface, so it keeps its own taps.
  */
 export function MiniPlayer({
   track,
   playing,
   onOpen,
   onToggle,
+  onNext,
+  onPrevious,
 }: {
   track: Track;
   playing: boolean;
   onOpen: () => void;
   onToggle: () => void;
+  onNext: () => void;
+  onPrevious: () => void;
 }): React.JSX.Element {
   const enter = useRef(new Animated.Value(0)).current;
+  const shift = useRef(new Animated.Value(0)).current;
+  const actions = useRef({ onNext, onPrevious, onOpen });
+  actions.current = { onNext, onPrevious, onOpen };
+
   useEffect(() => {
     Animated.spring(enter, {
       toValue: 1,
@@ -34,26 +47,88 @@ export function MiniPlayer({
     }).start();
   }, [enter]);
 
+  const settle = (): void => {
+    Animated.spring(shift, {
+      toValue: 0,
+      damping: 22,
+      stiffness: 260,
+      mass: 0.9,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const leave = (direction: number): void => {
+    Animated.timing(shift, {
+      toValue: direction * 380,
+      duration: 150,
+      easing: motion.easeOut,
+      useNativeDriver: true,
+    }).start(() => {
+      if (direction > 0) actions.current.onNext();
+      else actions.current.onPrevious();
+      shift.setValue(-direction * 140);
+      Animated.timing(shift, {
+        toValue: 0,
+        duration: 240,
+        easing: motion.ease,
+        useNativeDriver: true,
+      }).start();
+    });
+  };
+
+  const handlers = useRef(
+    PanResponder.create({
+      // The surface claims every touch inside it from the first pixel; a
+      // release that never really moved is the tap that opens the player.
+      onStartShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponderCapture: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_, gesture) => shift.setValue(gesture.dx),
+      onPanResponderRelease: (_, gesture) => {
+        const far = Math.abs(gesture.dx) >= 40;
+        const flick = Math.abs(gesture.vx) >= 0.3 && Math.abs(gesture.dx) >= 16;
+        if (gesture.dx > 0 && (far || flick)) {
+          leave(1);
+          return;
+        }
+        if (gesture.dx < 0 && (far || flick)) {
+          leave(-1);
+          return;
+        }
+        if (Math.abs(gesture.dx) < 8 && Math.abs(gesture.dy) < 8) {
+          settle();
+          actions.current.onOpen();
+          return;
+        }
+        settle();
+      },
+      onPanResponderTerminate: settle,
+    }),
+  ).current;
+
   return (
     <Animated.View
       style={{
         opacity: enter,
         transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }],
       }}>
-      <Press
-        onPress={onOpen}
-        accessibilityRole="button"
-        accessibilityLabel={`Now playing ${track.title}. Open player.`}
-        style={styles.dock}>
-        <Artwork uri={track.thumb} size={42} label={track.title} />
-        <View style={styles.body}>
-          <Text style={styles.title} numberOfLines={1}>
-            {track.title}
-          </Text>
-          <Text style={styles.sub} numberOfLines={1}>
-            {track.artist || '—'}
-          </Text>
-        </View>
+      <View style={styles.dock}>
+        <Animated.View
+          {...handlers.panHandlers}
+          style={[styles.surface, { transform: [{ translateX: shift }] }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Now playing ${track.title}. Swipe right for the next track.`}>
+          <Artwork uri={track.thumb} size={42} label={track.title} />
+          <View style={styles.body}>
+            <Text style={styles.title} numberOfLines={1}>
+              {track.title}
+            </Text>
+            <Text style={styles.sub} numberOfLines={1}>
+              {track.artist || '—'}
+            </Text>
+          </View>
+        </Animated.View>
         <Press
           onPress={onToggle}
           hitSlop={12}
@@ -63,7 +138,7 @@ export function MiniPlayer({
           <Icon name={playing ? 'pause' : 'play'} size={16} tint={color.onAccent} />
         </Press>
         <MiniProgress />
-      </Press>
+      </View>
     </Animated.View>
   );
 }
@@ -93,6 +168,7 @@ const styles = StyleSheet.create({
     borderColor: color.line,
     overflow: 'hidden',
   },
+  surface: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.md },
   body: { flex: 1, gap: 1 },
   title: { ...type.small, color: color.ink, fontWeight: '600' },
   sub: { ...type.caption, color: color.inkMuted },
