@@ -7,6 +7,7 @@ import { color, motion, radius, space, type } from '../theme/theme';
 import { Artwork } from './Artwork';
 import { Icon, type IconName } from './Icon';
 import { Press } from './Press';
+import { trackLabel } from './TrackRow';
 import { Spin } from './Primitives';
 
 /**
@@ -139,7 +140,7 @@ export function TrackMenu({
                     key={playlist.id}
                     icon="list-music"
                     label={playlist.name}
-                    meta={playlist.count != null ? `${playlist.count} tracks` : undefined}
+                    meta={playlist.count != null ? trackLabel(playlist.count) : undefined}
                     disabled={busy}
                     onPress={() =>
                       void run('Adding', async () => {
@@ -315,4 +316,4 @@ const styles = StyleSheet.create({
   },
   pickerTitle: { ...type.label, color: color.inkDim },
   empty: { ...type.small, color: color.inkMuted, padding: space.lg },
-});
+});

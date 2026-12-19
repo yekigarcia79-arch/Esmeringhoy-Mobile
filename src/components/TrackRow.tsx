@@ -80,6 +80,9 @@ export function TrackRow({
   const liked = useLikes().ids.has(track.videoId);
   const toggleLike = useLikes().toggle;
   const { openMenu } = useTrackActions();
+  // The artist, then how big the track is — the two things that tell a search
+  // row apart from the one above it when the titles read the same.
+  const sub = [track.artist || 'Unknown artist', track.plays].filter(Boolean).join(' · ');
 
   return (
     // The row and its controls are siblings, not nested: a Pressable inside a
@@ -99,7 +102,7 @@ export function TrackRow({
             {track.title}
           </Text>
           <Text style={[styles.sub, active && styles.subActive]} numberOfLines={1}>
-            {track.artist || 'Unknown artist'}
+            {sub}
           </Text>
         </View>
       </Press>
@@ -110,7 +113,7 @@ export function TrackRow({
         accessibilityLabel={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
         accessibilityState={{ selected: liked }}
         style={styles.like}>
-        <Icon name="check" size={17} tint={liked ? color.success : color.inkMuted} strokeWidth={liked ? 2.4 : 1.9} />
+        <Icon name="heart" size={18} tint={liked ? color.ink : color.inkMuted} strokeWidth={liked ? 2.6 : 1.8} />
       </Press>
       {trailing ??
         (active && playing ? (
@@ -139,13 +142,22 @@ export function TrackList({
         <TrackRow
           key={track.videoId}
           track={track}
-          onPlay={onPlay}
+          // No `ahead` here: outside a playlist the server decides what comes
+          // next (it builds a radio), so prefetching these rows would fetch
+          // audio nobody is going to hear. Playlists and the queue pass their
+          // own order; the engine falls back to the server's nextId.
+          onPlay={() => onPlay(track)}
           active={track.videoId === currentId}
           playing={playing}
         />
       ))}
     </View>
   );
+}
+
+/** "1 track", "12 tracks" — one spelling of a count everywhere it appears. */
+export function trackLabel(count: number): string {
+  return count === 1 ? '1 track' : `${count} tracks`;
 }
 
 /** A row that opens something else: an artist, an album, a playlist. */
@@ -234,3 +246,4 @@ const styles = StyleSheet.create({
     marginLeft: space.xs,
   },
 });
+
