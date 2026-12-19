@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { content, playlistOps, type AppSnapshot } from '../services/api';
-import { formatBytes } from '../services/engine';
+import { content, playlistOps, type AppSnapshot, type Playlist as PlaylistRow } from '../services/api';
+import { engine, formatBytes } from '../services/engine';
 import { color, radius, space, type } from '../theme/theme';
+import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { Press } from '../components/Press';
 import {
@@ -16,7 +17,7 @@ import {
   Section,
   TrackSkeletons,
 } from '../components/Primitives';
-import { ActionRow, TrackList } from '../components/TrackRow';
+import { TrackList, trackLabel } from '../components/TrackRow';
 import type { CommonProps } from './types';
 
 export function LibraryScreen({
@@ -51,10 +52,16 @@ export function LibraryScreen({
     if (visible) void load();
   }, [load, refreshKey, visible]);
 
-  const playlists = state?.playlists ?? [];
+  const playlists = useMemo(() => state?.playlists ?? [], [state]);
   const recent = state?.recent ?? [];
   const upcoming = state?.queue ?? [];
   const cacheRatio = now.cache.cap > 0 ? now.cache.bytes / now.cache.cap : 0;
+
+  // The rows a tap is most likely to reach, resolved before it happens.
+  useEffect(() => {
+    const warm = [...recent, ...upcoming].slice(0, 8);
+    if (warm.length > 0) void engine.warmUrls(warm);
+  }, [recent, upcoming]);
 
   const create = useCallback(async () => {
     const name = newName.trim();
@@ -69,9 +76,16 @@ export function LibraryScreen({
     }
   }, [load, newName]);
 
+  const remove = useCallback(
+    (playlist: PlaylistRow) => {
+      void playlistOps.remove(playlist.id).then(() => void load());
+    },
+    [load],
+  );
+
   return (
     <ScreenScroll>
-      <Header title="Library" eyebrow="Collection" />
+      <Header title="Library" />
 
       <Section title="ON THIS DEVICE">
         <Card>
@@ -113,25 +127,31 @@ export function LibraryScreen({
         {playlists.length > 0 ? (
           <View style={styles.list}>
             {playlists.map(playlist => (
-              <ActionRow
-                key={playlist.id}
-                icon="list-music"
-                title={playlist.name}
-                thumb={playlist.cover}
-                squareThumb
-                sub={playlist.count != null ? `${playlist.count} track(s)` : 'Playlist'}
-                onPress={() => onOpenPlaylist(playlist.id)}
-                trailing={
-                  <Press
-                    onPress={() => void playlistOps.remove(playlist.id).then(() => void load())}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete ${playlist.name}`}
-                    style={styles.trash}>
-                    <Icon name="trash-2" size={16} tint={color.inkDim} />
-                  </Press>
-                }
-              />
+              <View key={playlist.id} style={styles.card}>
+                <Press
+                  onPress={() => onOpenPlaylist(playlist.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${playlist.name}, ${trackLabel(playlist.count ?? 0)}`}
+                  style={styles.cardMain}>
+                  <Artwork uri={playlist.cover} size={52} label={playlist.name} />
+                  <View style={styles.cardText}>
+                    <Text style={styles.cardTitle} numberOfLines={1}>
+                      {playlist.name}
+                    </Text>
+                    <Text style={styles.cardSub} numberOfLines={1}>
+                      {trackLabel(playlist.count ?? 0)}
+                    </Text>
+                  </View>
+                </Press>
+                <Press
+                  onPress={() => remove(playlist)}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete ${playlist.name}`}
+                  style={styles.trash}>
+                  <Icon name="trash-2" size={16} tint={color.inkDim} />
+                </Press>
+              </View>
             ))}
           </View>
         ) : (
@@ -205,7 +225,23 @@ const styles = StyleSheet.create({
     borderColor: color.line,
   },
   input: { flex: 1, color: color.ink, ...type.body, padding: 0 },
-  list: { gap: 2 },
+  list: { gap: space.sm },
+
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    backgroundColor: color.surface,
+    borderRadius: radius.md,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+  },
+  cardMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.md },
+  cardText: { flex: 1, gap: 2 },
+  cardTitle: { ...type.headline, color: color.ink },
+  cardSub: { ...type.small, color: color.inkMuted },
   trash: {
     width: 32,
     height: 32,

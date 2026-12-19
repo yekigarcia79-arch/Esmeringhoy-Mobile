@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { content, playlistOps, type Track } from '../services/api';
+import { useDownloads } from '../downloads';
+import { engine } from '../services/engine';
 import { color, radius, space, type } from '../theme/theme';
 import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
@@ -34,6 +36,7 @@ export function PlaylistScreen({
   const [draftName, setDraftName] = useState('');
   const [editing, setEditing] = useState(false);
   const [starting, setStarting] = useState<'play' | 'shuffle' | null>(null);
+  const downloads = useDownloads();
 
   const reload = useCallback(async () => {
     const res = await content.playlist(playlistId);
@@ -52,6 +55,12 @@ export function PlaylistScreen({
     void reload();
   }, [reload]);
 
+  // The first rows are the ones a tap is likely to land on, so their URLs are
+  // resolved before the finger arrives.
+  useEffect(() => {
+    if (tracks && tracks.length > 0) void engine.warmUrls(tracks.slice(0, 8));
+  }, [tracks]);
+
   // Both buttons start this playlist and nothing else: the server clears the
   // queue and keeps next/prev inside the playlist until another source plays.
   const start = useCallback(
@@ -63,7 +72,14 @@ export function PlaylistScreen({
       // keepContext: the server already started this playlist, so the app only
       // has to open the stream — a play command here would replace the
       // playlist with a radio and let the next track leave it.
-      if (res.ok && res.data?.current) onPlay(res.data.current, { keepContext: true });
+      if (res.ok && res.data?.current) {
+        onPlay(res.data.current, {
+          keepContext: true,
+          // Shuffle picked its own order on the server, so only plain play
+          // knows what follows.
+          ahead: shuffle ? undefined : tracks.slice(1, 3),
+        });
+      }
     },
     [onPlay, playlistId, tracks],
   );
@@ -77,6 +93,17 @@ export function PlaylistScreen({
   }, [draftName, name, playlistId, reload]);
 
   const count = tracks?.length ?? 0;
+  const cached = downloads.cached;
+  const batch = downloads.batches[playlistId];
+  const onDevice = tracks ? tracks.filter(track => cached.has(track.videoId)).length : 0;
+  const downloading = batch != null && batch.total > 0;
+  const downloaded = !downloading && count > 0 && onDevice >= count;
+
+  const onDownload = useCallback(() => {
+    if (!tracks || tracks.length === 0 || downloading) return;
+    if (downloaded) void downloads.remove(tracks);
+    else downloads.start(playlistId, tracks);
+  }, [downloaded, downloading, downloads, playlistId, tracks]);
   const meta = [count > 0 ? `${count} track${count === 1 ? '' : 's'}` : 'Empty', runtime(duration)]
     .filter(Boolean)
     .join(' · ');
@@ -155,23 +182,65 @@ export function PlaylistScreen({
             <Icon name="shuffle" size={19} strokeWidth={2.3} tint={color.ink} />
             <Text style={styles.shuffleLabel}>{starting === 'shuffle' ? 'Starting…' : 'Shuffle'}</Text>
           </Press>
+          <Press
+            onPress={onDownload}
+            disabled={count === 0}
+            accessibilityRole="button"
+            accessibilityLabel={
+              downloaded
+                ? `Remove the download of ${name || 'this playlist'}`
+                : `Download ${name || 'this playlist'} to this device`
+            }
+            accessibilityState={{ busy: downloading, selected: downloaded }}
+            scaleTo={0.94}
+            style={[
+              styles.downloadButton,
+              downloaded && styles.downloadButtonDone,
+              count === 0 && styles.disabled,
+            ]}>
+            {downloading ? (
+              // A number, not a spinner: the ring was invisible at this size
+              // and the percentage says how much is actually left.
+              <Text style={styles.downloadPercent}>
+                {`${Math.round(((batch?.done ?? 0) / Math.max(1, count)) * 100)}%`}
+              </Text>
+            ) : (
+              <Icon
+                name={downloaded ? 'check' : 'download'}
+                size={26}
+                strokeWidth={3}
+                tint={downloaded ? color.success : color.ink}
+              />
+            )}
+          </Press>
         </View>
 
+        {downloading ? (
+          <Text style={styles.downloadStatus}>{`Downloading ${batch?.done ?? 0} of ${count}`}</Text>
+        ) : onDevice > 0 && !downloaded ? (
+          <Text style={styles.downloadStatus}>{`${onDevice} of ${count} on this device`}</Text>
+        ) : null}
+
         {tracks && tracks.length > 0 ? (
-          tracks.map((track, index) => (
+          <View style={styles.list}>
+          {tracks.map((track, index) => (
             <View key={`${track.videoId}-${index}`} style={styles.row}>
               <Press
                 onPress={async () => {
                   // Starting at an index makes the server treat the playlist as
                   // the queue, which is what keeps next/prev inside it.
                   const res = await playlistOps.play(playlistId, index, false);
-                  if (res.ok && res.data?.current) onPlay(res.data.current, { keepContext: true });
+                  if (res.ok && res.data?.current) {
+                    onPlay(res.data.current, {
+                      keepContext: true,
+                      ahead: tracks.slice(index + 1, index + 3),
+                    });
+                  }
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={`Play ${track.title}`}
                 style={styles.rowMain}>
-                <Text style={styles.index}>{String(index + 1).padStart(2, '0')}</Text>
-                <Artwork uri={track.thumb} size={44} label={track.title} />
+                <Artwork uri={track.thumb} size={48} label={track.title} />
                 <View style={styles.rowText}>
                   <Text style={styles.title} numberOfLines={1}>
                     {track.title}
@@ -181,8 +250,13 @@ export function PlaylistScreen({
                   </Text>
                 </View>
               </Press>
+              <View style={styles.cachedBadge}>
+                {cached.has(track.videoId) ? (
+                  <Icon name="check" size={17} strokeWidth={3.4} tint={color.success} />
+                ) : null}
+              </View>
               <Press
-                hitSlop={6}
+                hitSlop={8}
                 disabled={index === 0}
                 onPress={() => void playlistOps.move(playlistId, index, -1).then(() => void reload())}
                 accessibilityRole="button"
@@ -191,7 +265,7 @@ export function PlaylistScreen({
                 <Icon name="arrow-up" size={14} tint={color.inkDim} />
               </Press>
               <Press
-                hitSlop={6}
+                hitSlop={8}
                 disabled={index === tracks.length - 1}
                 onPress={() => void playlistOps.move(playlistId, index, 1).then(() => void reload())}
                 accessibilityRole="button"
@@ -200,7 +274,8 @@ export function PlaylistScreen({
                 <Icon name="arrow-down" size={14} tint={color.inkDim} />
               </Press>
             </View>
-          ))
+          ))}
+          </View>
         ) : tracks ? (
           <EmptyState
             icon="list-music"
@@ -276,8 +351,28 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   shuffleLabel: { color: color.ink, fontSize: 16, fontWeight: '700' },
+  downloadButton: {
+    width: 50,
+    height: 48,
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: color.lineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  downloadButtonDone: { borderColor: 'rgba(92,201,141,0.55)' },
+  downloadPercent: {
+    color: color.ink,
+    fontSize: 12.5,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    fontVariant: ['tabular-nums'],
+  },
+  downloadStatus: { ...type.caption, color: color.inkMuted, marginTop: space.sm },
+  cachedBadge: { width: 24, alignItems: 'center', justifyContent: 'center' },
   disabled: { opacity: 0.4 },
 
+  list: { marginTop: space.md },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.xs, marginTop: space.xs },
   rowMain: {
     flex: 1,
@@ -286,13 +381,12 @@ const styles = StyleSheet.create({
     gap: space.md,
     paddingVertical: space.sm,
   },
-  index: { ...type.mono, color: color.inkDim, width: 22 },
   rowText: { flex: 1, gap: 1 },
   title: { ...type.headline, color: color.ink },
   sub: { ...type.small, color: color.inkMuted },
   move: {
-    width: 28,
-    height: 28,
+    width: 32,
+    height: 32,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -300,3 +394,4 @@ const styles = StyleSheet.create({
   },
   dimmed: { opacity: 0.25 },
 });
+
