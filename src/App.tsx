@@ -23,6 +23,7 @@ import { ProgressContext, type Progress } from './playback';
 import { TabBar, type TabKey } from './components/TabBar';
 import { TrackMenu } from './components/TrackMenu';
 import { LikesProvider, TrackActionsProvider } from './likes';
+import { DownloadsProvider } from './downloads';
 import { MiniPlayer } from './components/MiniPlayer';
 import { Icon } from './components/Icon';
 import { Press } from './components/Press';
@@ -217,16 +218,32 @@ function Shell(): React.JSX.Element {
       await refresh();
       return;
     }
+    const wasPlaying = now.state === 'playing';
     await engine.togglePause();
+    // The pause happens in the native player, so the server would otherwise
+    // keep believing the track is playing and start the next one when a
+    // background radio fill lands after the track ends.
+    void cmd('transport', { paused: wasPlaying });
     await refresh();
   }, [now.state, now.track, refresh]);
 
+  // A skip is one queue row. A second request within half a second is the
+  // same swipe being counted twice (the finger leaves, the release fires, the
+  // dock settles), and it was eating the next track in the queue.
+  const lastSkip = useRef(0);
+
   const onNext = useCallback(async () => {
+    const stamp = Date.now();
+    if (stamp - lastSkip.current < 500) return;
+    lastSkip.current = stamp;
     await engine.playNext();
     await refresh();
   }, [refresh]);
 
   const onPrevious = useCallback(async () => {
+    const stamp = Date.now();
+    if (stamp - lastSkip.current < 500) return;
+    lastSkip.current = stamp;
     await engine.playPrevious();
     await refresh();
   }, [refresh]);
@@ -247,7 +264,13 @@ function Shell(): React.JSX.Element {
   }, []);
 
   const onPlay = useCallback(
-    async (track: Track, options?: { retry?: boolean; keepContext?: boolean }) => {
+    async (
+      track: Track,
+      options?: { retry?: boolean; keepContext?: boolean; ahead?: Track[] },
+    ) => {
+      // Issued before the load, so the engine already knows what comes next
+      // when it starts fetching. Local-first skips are the whole point.
+      if (options?.ahead?.length) void engine.setPrefetch(options.ahead);
       // Two different jobs, neither waiting on the other: the server records
       // what this device is playing, and the engine opens the audio from the
       // CDN. Run together, the tap reaches sound a round trip sooner.
@@ -494,6 +517,7 @@ function Shell(): React.JSX.Element {
   return (
     <ProgressContext.Provider value={progress}>
       <LikesProvider key={user}>
+        <DownloadsProvider>
         <TrackActionsProvider openMenu={openMenu}>
       <View style={styles.root}>
         {!ready && !fatal ? (
@@ -527,6 +551,8 @@ function Shell(): React.JSX.Element {
             playing={now.state === 'playing'}
             onOpen={() => openOverlay('player')}
             onToggle={onToggle}
+            onNext={() => void onNext()}
+            onPrevious={() => void onPrevious()}
           />
         ) : null}
 
@@ -610,6 +636,7 @@ function Shell(): React.JSX.Element {
         />
       </View>
         </TrackActionsProvider>
+        </DownloadsProvider>
       </LikesProvider>
     </ProgressContext.Provider>
   );
@@ -689,3 +716,4 @@ const styles = StyleSheet.create({
   fatalTitle: { ...type.title, color: color.ink },
   fatalBody: { ...type.body, color: color.inkMuted },
 });
+
