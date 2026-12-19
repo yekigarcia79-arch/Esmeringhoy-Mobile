@@ -35,11 +35,13 @@ function useServerSide(trackId: string | undefined): {
   lines: Lyric[];
   shuffle: boolean;
   repeat: number;
+  offset: number;
   refresh: () => void;
 } {
   const [lines, setLines] = useState<Lyric[]>([]);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(0);
+  const [offset, setOffset] = useState(0);
   const pullRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
@@ -55,6 +57,7 @@ function useServerSide(trackId: string | undefined): {
       setShuffle(Boolean(res.data?.shuffle));
       const mode = res.data?.repeat;
       setRepeat(typeof mode === 'number' ? mode : mode === true ? 1 : 0);
+      setOffset(Number(res.data?.lyOffset) || 0);
     };
     pullRef.current = () => void pull();
     void pull();
@@ -65,7 +68,7 @@ function useServerSide(trackId: string | undefined): {
     };
   }, [trackId]);
 
-  return { lines, shuffle, repeat, refresh: () => pullRef.current() };
+  return { lines, shuffle, repeat, offset, refresh: () => pullRef.current() };
 }
 
 /** The system's own switch for people who get motion sick from movement. */
@@ -110,7 +113,7 @@ export function PlayerScreen({
   const { pos, duration } = useProgress();
   const track = now.track;
   const playing = now.state === 'playing';
-  const { lines, shuffle, repeat, refresh } = useServerSide(track?.videoId);
+  const { lines, shuffle, repeat, offset: lyricOffset, refresh } = useServerSide(track?.videoId);
 
   // The sheet fills the window, but the window is not always the container:
   // measuring it keeps the two pages exactly one screen each, which is what
@@ -161,7 +164,11 @@ export function PlayerScreen({
   useEffect(() => setArtStep(0), [track?.videoId]);
   const backdrop = artworkLadder(track?.thumb)[artStep];
 
-  const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.2 ? index : best), -1);
+  // The shift set on the lyrics sheet moves this line with it.
+  const active = lines.reduce(
+    (best, line, index) => (at(line) <= pos - lyricOffset + 0.2 ? index : best),
+    -1,
+  );
   const line = active >= 0 ? lines[active]?.text ?? '' : '';
 
   // Three lines, the way the reference card reads: the one before the voice,

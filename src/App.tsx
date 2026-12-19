@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Linking, StyleSheet, Text, View } from 'react-native';
+import { AppState, BackHandler, Linking, StyleSheet, Text, View } from 'react-native';
 
 import { AuthScreen } from './AuthScreen';
 import { AlbumScreen } from './screens/Album';
@@ -16,7 +16,7 @@ import { QueueScreen } from './screens/Queue';
 import { SearchScreen } from './screens/Search';
 import type { Now } from './screens/types';
 import { auth, cmd, content, type Track } from './services/api';
-import { engine, eventPayload, type EngineSnapshot } from './services/engine';
+import { engine, eventPayload, formatTime, type EngineSnapshot } from './services/engine';
 import { clearSession, loadSession } from './services/session';
 import { trackIdFromUrl } from './services/share';
 import { ProgressContext, type Progress } from './playback';
@@ -121,8 +121,14 @@ function Shell(): React.JSX.Element {
   const [sheetVisible, setSheetVisible] = useState(false);
   const mounted = useRef(true);
   const polling = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The newest playhead the engine reported, readable from timers without
+  // dragging a render through on every tick.
+  const lastPos = useRef<Track | null>(null);
+  const lastPlace = useRef({ id: '', pos: 0, dur: 0 });
 
   const apply = useCallback((next: EngineSnapshot) => {
+    lastPos.current = next.track;
+    lastPlace.current = { id: next.track?.videoId ?? '', pos: next.pos, dur: next.duration };
     setProgress(prev =>
       Math.abs(prev.pos - next.pos) > 0.02 || prev.duration !== next.duration
         ? { pos: next.pos, duration: next.duration }
@@ -360,6 +366,79 @@ function Shell(): React.JSX.Element {
 
   const openMenu = useCallback((track: Track) => setMenuTrack(track), []);
 
+  // A track left unfinished belongs to the listener: its place is written
+  // back with the length that place is measured against, and the server
+  // drops it again when the track reaches its end. Anything under three
+  // seconds in is not a place anyone wants to return to.
+  const savePlace = useCallback(
+    async (
+      track = lastPos.current,
+      pos = lastPlace.current.pos,
+      dur = lastPlace.current.dur,
+    ) => {
+      if (!track?.videoId || pos < 3 || dur <= 0) return;
+      await cmd('savePosition', { videoId: track.videoId, track, pos, dur }).catch(
+        () => undefined,
+      );
+    },
+    [],
+  );
+
+  // Written every few seconds while the music plays, so a call that kills
+  // the app, a crash or a battery pull still leaves the last place behind.
+  useEffect(() => {
+    if (!ready || !user) return undefined;
+    const timer = setInterval(() => {
+      if (now.state === 'playing') void savePlace();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [now.state, ready, savePlace, user]);
+
+  // A pause and leaving the app are both "I am stopping here".
+  const wasPlaying = useRef(now.state);
+  useEffect(() => {
+    if (wasPlaying.current === 'playing' && now.state === 'paused') void savePlace();
+    wasPlaying.current = now.state;
+  }, [now.state, savePlace]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') void savePlace();
+    });
+    return () => subscription.remove();
+  }, [savePlace]);
+
+  // The engine moves on by itself — a skip, the end of a track, a radio
+  // fill — so a new id means the new track's own place, if it has one, has to
+  // be applied. Once per id: repeat-one replays the same track from the top
+  // on purpose.
+  const resumedTrack = useRef('');
+  useEffect(() => {
+    const id = now.track?.videoId;
+    if (!ready || !id || resumedTrack.current === id) return;
+    resumedTrack.current = id;
+    void (async () => {
+      // Nothing is written for the track being left: only what is playing
+      // now is ever a place to come back to.
+      const res = await content.state();
+      const place = res.ok ? res.data?.resume : null;
+      if (!place || place.p < 3) return;
+      // The engine reports the new id on its next tick; until it does, the
+      // playhead in hand still belongs to the track that was left. A seek
+      // forced onto a track already under way would yank the listener back.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const live = lastPlace.current;
+        if (live.id === id) {
+          if (live.pos > 5) return;
+          const resumed = await engine.seek(place.p);
+          if (resumed && place.p >= 10) note(`Picked up at ${formatTime(place.p)}`);
+          return;
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, 200));
+      }
+    })();
+  }, [note, now.track?.videoId, ready, savePlace]);
+
   // A shared link arrives as a URL — the verified app link, or the scheme the
   // share page offers as a fallback. The id waits here until there is a
   // session to play it in, so a link opened before signing in still lands.
@@ -436,6 +515,7 @@ function Shell(): React.JSX.Element {
         <View style={[styles.tabPane, tab !== 'home' && styles.hidden]}>
           <HomeScreen
             {...common}
+            active={tab === 'home'}
             onSearch={openSearch}
             onOpenArtist={id => {
               setArtistId(id);

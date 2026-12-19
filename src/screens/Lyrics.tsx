@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -9,11 +9,12 @@ import {
   useWindowDimensions,
 } from 'react-native';
 
-import { content, type AppSnapshot } from '../services/api';
+import { content, player, type AppSnapshot } from '../services/api';
 import { engine } from '../services/engine';
 import { useProgress } from '../playback';
-import { color, motion, space, type } from '../theme/theme';
+import { color, motion, radius, space, type } from '../theme/theme';
 import { artworkLadder } from '../components/Artwork';
+import { Icon } from '../components/Icon';
 import { Press } from '../components/Press';
 import { EmptyState, SheetHeader } from '../components/Primitives';
 import type { CommonProps } from './types';
@@ -27,10 +28,19 @@ export function LyricsScreen({
 }: CommonProps & { onClose: () => void }): React.JSX.Element {
   const [lyrics, setLyrics] = useState<AppSnapshot['lyrics'] | null>(null);
   const [pending, setPending] = useState(false);
+  // A recording rarely starts where its lyric sheet says it does: the same
+  // song uploaded twice runs a second or two apart. The shift is kept per
+  // track by the server, so it survives a restart and follows the account.
+  const [offset, setOffset] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
   const offsets = useRef<Record<number, number>>({});
   const activeRef = useRef(-1);
   const { height } = useWindowDimensions();
+  const offsetRef = useRef(0);
+  // The value we last told the server, so a poll that predates the tap
+  // cannot undo it; cleared once the server echoes it back.
+  const sentOffset = useRef<number | null>(null);
+  const sendTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -39,6 +49,13 @@ export function LyricsScreen({
       if (!alive || !res.ok) return;
       setLyrics(res.data?.lyrics ?? null);
       setPending(Boolean(res.data?.lyricsPending));
+      // A poll that lands mid-tap still carries the old value; only the
+      // server agreeing with our last tap ends the standoff.
+      const server = Number(res.data?.lyOffset) || 0;
+      if (sentOffset.current === null && server !== offsetRef.current) {
+        offsetRef.current = server;
+        setOffset(server);
+      }
     };
     void pull();
     const timer = setInterval(() => void pull(), 3000);
@@ -47,6 +64,37 @@ export function LyricsScreen({
       clearInterval(timer);
     };
   }, []);
+
+  useEffect(
+    () => () => {
+      if (sendTimer.current) clearTimeout(sendTimer.current);
+    },
+    [],
+  );
+
+  const setShift = useCallback((next: number) => {
+    offsetRef.current = next;
+    setOffset(next);
+    sentOffset.current = next;
+    if (sendTimer.current) clearTimeout(sendTimer.current);
+    // Coalesced: holding the button should be one write, not twenty.
+    sendTimer.current = setTimeout(() => {
+      void player
+        .lyricsOffset(next)
+        .then(res => {
+          if (res.ok && sentOffset.current === next) sentOffset.current = null;
+        })
+        .catch(() => undefined);
+    }, 350);
+  }, []);
+
+  const nudge = useCallback(
+    (delta: number) => {
+      const raw = offsetRef.current + delta;
+      setShift(Math.max(-10, Math.min(10, Math.round(raw * 100) / 100)));
+    },
+    [setShift],
+  );
 
   // The artwork behind the words drifts: a slow zoom and a slight rise, so the
   // screen is never a still black wall while a track plays.
@@ -86,7 +134,11 @@ export function LyricsScreen({
 
   const lines = useMemo(() => lyrics?.lines ?? [], [lyrics]);
   const { pos } = useProgress();
-  const active = lines.reduce((best, line, index) => (at(line) <= pos + 0.15 ? index : best), -1);
+  // The line switches on the same extrapolated clock as the karaoke fill.
+  // Taking it straight from `pos` meant the highlight moved only when a
+  // position report arrived — up to a second after the voice had moved on —
+  // which reads as "the lyrics are late" even when the tones are right.
+  const [active, setActive] = useState(-1);
 
   // Karaoke fill, in two parts.
   //
@@ -111,16 +163,26 @@ export function LyricsScreen({
 
   useEffect(() => {
     const playing = now.state === 'playing';
-    const timer = setInterval(() => {
+    const tick = (): void => {
       const base = sync.current;
       // Capped so a stalled update cannot run away with the sweep.
       const ahead = playing ? Math.min(1.5, (Date.now() - base.at) / 1000) : 0;
-      const at2 = base.pos + ahead;
+      // A positive shift means the sheet runs early and the words wait.
+      const clock = base.pos + ahead - offsetRef.current;
       const { start, end } = span.current;
-      fill.setValue(Math.min(1, Math.max(0, (at2 - start) / (end - start))));
-    }, 70);
+      fill.setValue(Math.min(1, Math.max(0, (clock - start) / (end - start))));
+
+      let index = -1;
+      for (let i = 0; i < lines.length; i += 1) {
+        if (at(lines[i]) <= clock + 0.12) index = i;
+        else break;
+      }
+      setActive(previous => (previous === index ? previous : index));
+    };
+    tick();
+    const timer = setInterval(tick, 80);
     return () => clearInterval(timer);
-  }, [fill, now.state]);
+  }, [fill, lines, now.state]);
 
 
 
@@ -148,7 +210,48 @@ export function LyricsScreen({
       ) : null}
       <View style={styles.scrim} />
 
-      <SheetHeader title="LYRICS" onClose={onClose} />
+      <SheetHeader
+        title="LYRICS"
+        onClose={onClose}
+        // The two controls sit where a toolbar would: thumb height, no label,
+        // nothing else competing with the words.
+        trailing={
+          lines.length > 0 ? (
+            <View style={styles.offsetControl}>
+              <Press
+                onPress={() => nudge(-0.25)}
+                onLongPress={() => setShift(0)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Show the lyrics earlier"
+                accessibilityHint="Press and hold to put the lyrics back in sync"
+                style={styles.offsetButton}>
+                <Icon
+                  name="minus"
+                  size={24}
+                  strokeWidth={3.6}
+                  tint={offset === 0 ? color.inkMuted : color.ink}
+                />
+              </Press>
+              <Press
+                onPress={() => nudge(0.25)}
+                onLongPress={() => setShift(0)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Show the lyrics later"
+                accessibilityHint="Press and hold to put the lyrics back in sync"
+                style={styles.offsetButton}>
+                <Icon
+                  name="plus"
+                  size={24}
+                  strokeWidth={3.6}
+                  tint={offset === 0 ? color.inkMuted : color.ink}
+                />
+              </Press>
+            </View>
+          ) : null
+        }
+      />
 
       <ScrollView
         ref={scrollRef}
@@ -162,7 +265,7 @@ export function LyricsScreen({
               return (
                 <Press
                   key={`${index}-${at(line)}`}
-                  onPress={() => void engine.seek(at(line))}
+                  onPress={() => void engine.seek(Math.max(0, at(line) + offset))}
                   scaleTo={0.99}
                   accessibilityRole="button"
                   accessibilityLabel={`Jump to ${line.text ?? 'line'}`}
@@ -244,6 +347,21 @@ const styles = StyleSheet.create({
     color: color.inkDim,
     marginBottom: space.lg,
     letterSpacing: 0.6,
+  },
+  offsetControl: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  offsetButton: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: color.lineStrong,
+    backgroundColor: color.wash,
   },
   lineRow: { paddingVertical: space.xs },
   line: {

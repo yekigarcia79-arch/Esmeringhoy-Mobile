@@ -1,8 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { cmd, content, type Artist, type Catalog, type Track } from '../services/api';
-import { engine } from '../services/engine';
+import {
+  cmd,
+  content,
+  type Artist,
+  type Catalog,
+  type SavedPlace,
+  type Track,
+} from '../services/api';
+import { engine, formatTime } from '../services/engine';
 import { useProgress } from '../playback';
 import { color, motion, radius, space, type } from '../theme/theme';
 import { Artwork } from '../components/Artwork';
@@ -29,12 +36,15 @@ function greeting(): string {
 
 export function HomeScreen({
   now,
+  active,
   onPlay,
   onOpenPlayer,
   onToggle,
   onSearch,
   onOpenArtist,
 }: CommonProps & {
+  /** True while this is the tab on screen; the shelf reloads on the way in. */
+  active?: boolean;
   onSearch: (query?: string) => void;
   onOpenArtist: (browseId: string) => void;
 }): React.JSX.Element {
@@ -76,6 +86,29 @@ export function HomeScreen({
     setCatalog(null);
     setAttempt(value => value + 1);
   }, []);
+
+  // The one track that was left playing. Read when Home opens, when the app
+  // comes back to the foreground, and when the track changes — the moments
+  // it can have moved.
+  const [saved, setSaved] = useState<SavedPlace | null>(null);
+  const pullSaved = useCallback(() => {
+    void content.state().then(res => {
+      if (!res.ok) return;
+      setSaved(res.data?.saved ?? null);
+    });
+  }, []);
+
+  useEffect(() => {
+    pullSaved();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') pullSaved();
+    });
+    return () => subscription.remove();
+  }, [pullSaved]);
+
+  useEffect(() => {
+    if (active !== false) pullSaved();
+  }, [active, pullSaved, now.track?.videoId]);
 
   // Who this account follows. Home is built from these names instead of the
   // anonymous country chart: the app only ever shows the listener their own
@@ -164,7 +197,13 @@ export function HomeScreen({
         right={<IconButton name="search" label="Search" onPress={onSearch} bordered />}
       />
 
-      <HeroCard now={now} onOpenPlayer={onOpenPlayer} onToggle={onToggle} />
+      <HeroCard
+        now={now}
+        fallback={saved}
+        onPlay={onPlay}
+        onOpenPlayer={onOpenPlayer}
+        onToggle={onToggle}
+      />
 
       {failed ? (
         <Section title="CATALOGUE">
@@ -221,22 +260,45 @@ export function HomeScreen({
 
 function HeroCard({
   now,
+  fallback,
+  onPlay,
   onOpenPlayer,
   onToggle,
 }: {
   now: CommonProps['now'];
+  fallback: SavedPlace | null;
+  onPlay: (track: Track) => void;
   onOpenPlayer: () => void;
   onToggle: () => void;
 }): React.JSX.Element {
-  const track = now.track;
+  const live = now.track;
+  // Nothing loaded yet — a fresh launch — but the account knows the last
+  // place it was at, and that is what the card should offer first.
+  const track = live ?? fallback?.track ?? null;
   const playing = now.state === 'playing';
+  const open = (): void => {
+    if (live) onOpenPlayer();
+    else if (track) onPlay(track);
+    else onToggle();
+  };
+  const toggle = (): void => {
+    if (live) onToggle();
+    else if (track) onPlay(track);
+    else onToggle();
+  };
 
   return (
     <View style={styles.heroWrap}>
       <Press
-        onPress={track ? onOpenPlayer : onToggle}
+        onPress={open}
         accessibilityRole="button"
-        accessibilityLabel={track ? `Continue ${track.title}` : 'Start your mix'}
+        accessibilityLabel={
+          live
+            ? `Continue ${live.title}`
+            : fallback
+              ? `Pick up ${fallback.track.title} at ${formatTime(fallback.p)}`
+              : 'Start your mix'
+        }
         scaleTo={0.99}
         style={styles.hero}>
         {track ? (
@@ -246,24 +308,52 @@ function HeroCard({
         )}
         <View style={styles.heroBody}>
           <Text style={styles.heroLabel} numberOfLines={1}>
-            {track ? 'NOW PLAYING' : 'MADE FOR YOU'}
+            {live ? 'NOW PLAYING' : fallback ? 'CONTINUE' : 'MADE FOR YOU'}
           </Text>
           <Text style={styles.heroTitle} numberOfLines={1}>
             {track ? track.title : 'Your Mix'}
           </Text>
-          <Text style={styles.heroSub} numberOfLines={2}>
-            {track ? track.artist || '—' : 'Built from the artists you follow'}
-          </Text>
+          {live || !fallback ? (
+            <Text style={styles.heroSub} numberOfLines={2}>
+              {live ? live.artist || '—' : 'Built from the artists you follow'}
+            </Text>
+          ) : (
+            // The place is the point of this card, so the numbers keep their
+            // room and the name takes the ellipsis.
+            <View style={styles.heroMetaRow}>
+              <Text style={[styles.heroSub, styles.heroMetaName]} numberOfLines={1}>
+                {fallback.track.artist || '—'}
+              </Text>
+              <Text style={styles.heroTime} numberOfLines={1}>
+                {formatTime(fallback.p)} / {formatTime(fallback.d)}
+              </Text>
+            </View>
+          )}
         </View>
         <Press
-          onPress={onToggle}
+          onPress={toggle}
           hitSlop={10}
           accessibilityRole="button"
-          accessibilityLabel={playing ? 'Pause' : 'Play'}
+          accessibilityLabel={live && playing ? 'Pause' : 'Play'}
           style={styles.heroPlay}>
-          <Icon name={playing ? 'pause' : 'play'} size={18} tint={color.onAccent} />
+          <Icon
+            name={live && playing ? 'pause' : 'play'}
+            size={18}
+            tint={color.onAccent}
+          />
         </Press>
-        {track ? <HeroProgress /> : null}
+        {live ? (
+          <HeroProgress />
+        ) : fallback ? (
+          <View style={styles.heroProgressTrack}>
+            <View
+              style={[
+                styles.heroProgressFill,
+                { width: `${Math.min(100, (fallback.p / Math.max(1, fallback.d)) * 100)}%` },
+              ]}
+            />
+          </View>
+        ) : null}
       </Press>
     </View>
   );
@@ -279,6 +369,13 @@ function HeroProgress(): React.JSX.Element {
   );
 }
 
+/**
+ * Unfinished tracks, newest place first.
+ *
+ * Each card carries the two numbers the place was saved with: how far in it
+ * was, and how long the track is. The bar repeats that as a shape, so the
+ * shelf can be read without reading.
+ */
 function Mosaic(): React.JSX.Element {
   return (
     <View style={styles.mosaic}>
@@ -348,6 +445,9 @@ const styles = StyleSheet.create({
   },
   heroBody: { flex: 1, gap: 2 },
   heroLabel: { ...type.label, color: color.inkDim },
+  heroMetaRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: 1 },
+  heroMetaName: { flexShrink: 1 },
+  heroTime: { ...type.caption, color: color.inkMuted, fontVariant: ['tabular-nums'], flexShrink: 0 },
   heroTitle: { ...type.title, fontSize: 21, color: color.ink },
   heroSub: { ...type.small, color: color.inkMuted },
   heroPlay: {
@@ -386,6 +486,9 @@ const styles = StyleSheet.create({
   mosaicLetter: { ...type.caption, color: color.inkDim, fontWeight: '800' },
 
   rail: { gap: space.lg, paddingVertical: space.xs, paddingRight: space.lg },
+
+  // A card is artwork, its progress, and two lines that never move: the
+  // title holds one line, the count one line, both ellipsised.
   artistCard: { width: 92, alignItems: 'center', gap: space.sm },
   artistName: { ...type.small, color: color.inkMuted, textAlign: 'center' },
 });
