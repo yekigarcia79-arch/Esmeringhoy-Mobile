@@ -39,7 +39,9 @@ export interface EngineEvent {
     | 'player:track-changed'
     | 'player:error'
     | 'player:idle'
-    | 'preload:status';
+    | 'preload:status'
+    | 'download:progress'
+    | 'download:done';
   /** Kotlin emits the engine payload as a JSON string; older paths send an object. */
   payload: Record<string, unknown> | string;
 }
@@ -88,6 +90,10 @@ interface NativeEngine {
   clearCache(): Promise<number>;
   preloadTargets(tracksJson: string): Promise<void>;
   warmUrls(tracksJson: string): Promise<void>;
+  downloadTracks(tracksJson: string, key: string): Promise<void>;
+  setPrefetch(tracksJson: string): Promise<void>;
+  downloadedIds(): Promise<string>;
+  removeTracks(tracksJson: string): Promise<number>;
   preloadStatus(): Promise<string>;
   importPlaylist(text: string, limit: number): Promise<string>;
   parseLyrics(lrc: string): Promise<string>;
@@ -186,6 +192,38 @@ export const engine = {
     await native?.warmUrls(JSON.stringify(tracks));
   },
 
+  /**
+   * Downloads these tracks to the device. `key` comes back in every progress
+   * event, so the row that started a playlist download can report its own
+   * count while other batches and prefetches run underneath.
+   */
+  async download(tracks: Array<{ videoId: string }>, key: string): Promise<void> {
+    await native?.downloadTracks(JSON.stringify(tracks.map(t => ({ videoId: t.videoId }))), key);
+  },
+
+  /**
+   * The order a skip would follow. The engine fetches the first few while the
+   * current track plays, which is what makes a skip land on a local file
+   * instead of starting a network fetch.
+   */
+  async setPrefetch(tracks: Array<{ videoId: string }>): Promise<void> {
+    await native?.setPrefetch(JSON.stringify(tracks.map(t => ({ videoId: t.videoId }))));
+  },
+
+  async downloadedIds(): Promise<string[]> {
+    const raw = (await native?.downloadedIds()) ?? '[]';
+    try {
+      return JSON.parse(raw) as string[];
+    } catch {
+      return [];
+    }
+  },
+
+  /** Deletes downloaded audio for these ids; answers how many tracks went. */
+  async removeDownloads(ids: string[]): Promise<number> {
+    return (await native?.removeTracks(JSON.stringify(ids))) ?? 0;
+  },
+
   async preloadStatus(): Promise<Array<{ videoId: string; status: string }>> {
     return JSON.parse((await native?.preloadStatus()) ?? '[]');
   },
@@ -228,4 +266,4 @@ export function formatTime(seconds: number): string {
   const mins = Math.floor(total / 60);
   const secs = total % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
+}
