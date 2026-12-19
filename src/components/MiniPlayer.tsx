@@ -57,16 +57,19 @@ export function MiniPlayer({
     }).start();
   };
 
-  const leave = (direction: number): void => {
+  // `exit` is where the card leaves the screen; `go` is what it asks for.
+  // Swiping left moves the line forward, so the card leaves to the left and
+  // the next track arrives from the right.
+  const leave = (exit: number, go: 'next' | 'previous'): void => {
     Animated.timing(shift, {
-      toValue: direction * 380,
+      toValue: exit * 380,
       duration: 150,
       easing: motion.easeOut,
       useNativeDriver: true,
     }).start(() => {
-      if (direction > 0) actions.current.onNext();
+      if (go === 'next') actions.current.onNext();
       else actions.current.onPrevious();
-      shift.setValue(-direction * 140);
+      shift.setValue(-exit * 140);
       Animated.timing(shift, {
         toValue: 0,
         duration: 240,
@@ -86,14 +89,18 @@ export function MiniPlayer({
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_, gesture) => shift.setValue(gesture.dx),
       onPanResponderRelease: (_, gesture) => {
+        // Swiping the dock the way a list moves: the finger goes left, the
+        // card goes left, the next track comes in from the right. Right does
+        // the opposite and walks back through what already played.
         const far = Math.abs(gesture.dx) >= 40;
         const flick = Math.abs(gesture.vx) >= 0.3 && Math.abs(gesture.dx) >= 16;
-        if (gesture.dx > 0 && (far || flick)) {
-          leave(1);
+        if (gesture.dx < 0 && (far || flick)) {
+          // Finger travels left: the line advances, next track comes in.
+          leave(-1, 'next');
           return;
         }
-        if (gesture.dx < 0 && (far || flick)) {
-          leave(-1);
+        if (gesture.dx > 0 && (far || flick)) {
+          leave(1, 'previous');
           return;
         }
         if (Math.abs(gesture.dx) < 8 && Math.abs(gesture.dy) < 8) {
