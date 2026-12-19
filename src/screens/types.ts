@@ -21,7 +21,17 @@ export interface CommonProps {
    * for example), so the app must not send its own play command — that would
    * replace the playlist context with a radio.
    */
-  onPlay: (track: Track, options?: { keepContext?: boolean }) => void;
+  onPlay: (
+    track: Track,
+    options?: {
+      keepContext?: boolean;
+      /**
+       * The tracks a skip would land on, in order: the engine fetches them
+       * while this one plays so the next press starts from disk.
+       */
+      ahead?: Track[];
+    },
+  ) => void;
   onOpenPlayer: () => void;
   onToggle: () => void;
-}
+}

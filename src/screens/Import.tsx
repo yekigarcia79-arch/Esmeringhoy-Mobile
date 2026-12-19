@@ -4,6 +4,7 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { importOps, playlistOps, readableError, type Track } from '../services/api';
 import { color, radius, space, type } from '../theme/theme';
 import { Button, SheetHeader } from '../components/Primitives';
+import { trackLabel } from '../components/TrackRow';
 
 /**
  * Spotify playlist import.
@@ -128,8 +129,8 @@ export function ImportScreen({ onDone }: { onDone: () => void }): React.JSX.Elem
           <View style={styles.result}>
             <Text style={styles.resultTitle}>{result.name}</Text>
             <Text style={styles.resultBody}>
-              {result.count} track(s) matched and saved to your Library. Private, region-locked or
-              empty playlists cannot be read.
+              {`${trackLabel(result.count)} matched and saved to your Library. Private, `}
+              {'region-locked or empty playlists cannot be read.'}
             </Text>
           </View>
         ) : null}
@@ -169,4 +170,4 @@ const styles = StyleSheet.create({
   },
   resultTitle: { ...type.headline, color: color.ink },
   resultBody: { ...type.small, color: color.inkMuted },
-});
+});
