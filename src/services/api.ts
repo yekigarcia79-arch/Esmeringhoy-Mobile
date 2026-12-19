@@ -122,7 +122,21 @@ export interface AppSnapshot {
   artistGate?: boolean;
   lyrics?: Lyrics;
   lyricsPending?: boolean;
+  /** Seconds added to every lyric time on the current track, set from the lyrics sheet. */
+  lyOffset?: number;
+  /** Where this track was left last time, so playback can pick it up again. */
+  resume?: { p: number; d: number } | null;
+  /** The one track that was left unfinished, and where — the saved place. */
+  saved?: SavedPlace | null;
   [key: string]: unknown;
+}
+
+export interface SavedPlace {
+  track: Track;
+  /** Seconds already played. */
+  p: number;
+  /** The track's length, which the place is measured against. */
+  d: number;
 }
 
 export interface AuthConfig {
@@ -427,6 +441,14 @@ export const player = {
   setShuffle: (on: boolean) => cmd('shuffle', { on }),
   repeat: () => cmd('repeat'),
   buildMix: () => cmd('buildMix'),
+  // Absolute seconds, stored per track by the server so the shift outlives
+  // the app and applies on every device.
+  lyricsOffset: (sec: number) => cmd('lyricsOffset', { sec }),
+  // Where a track was left, with the length that place is measured against.
+  // The track travels with it so the shelf can draw the card without
+  // another lookup.
+  savePosition: (track: Track, pos: number, dur: number) =>
+    cmd('savePosition', { videoId: track.videoId, track, pos, dur }),
 };
 
 export const queueOps = {
