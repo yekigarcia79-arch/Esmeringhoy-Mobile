@@ -36,6 +36,8 @@ export interface Track {
   album?: string;
   duration?: number;
   thumb?: string;
+  /** "1.2M views" when the server knows the count. */
+  plays?: string;
 }
 
 export interface Artist {
