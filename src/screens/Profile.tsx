@@ -16,6 +16,13 @@ import {
 } from '../components/Primitives';
 import type { CommonProps } from './types';
 
+/** The cache ceilings the phone can be held to. */
+const LIMITS: Array<{ gb: number; label: string }> = [
+  { gb: 1.5, label: '1.5 GB' },
+  { gb: 5, label: '5 GB' },
+  { gb: 10, label: '10 GB' },
+];
+
 export function ProfileScreen({
   now,
   user,
@@ -50,7 +57,7 @@ export function ProfileScreen({
 
   return (
     <ScreenScroll>
-      <Header title="You" eyebrow="Account" />
+      <Header title="You" />
 
       <View style={styles.account}>
         <View style={styles.avatar}>
@@ -69,14 +76,29 @@ export function ProfileScreen({
           <Row label="Cache used" value={`${formatBytes(now.cache.bytes)} / ${formatBytes(now.cache.cap)}`} />
           <Meter value={cacheRatio} />
           <Row label="Cached tracks" value={String(now.cache.entries)} />
-          <View style={styles.chipRow}>
-            <Chip label="5 GB" onPress={() => void run('5gb', () => engine.setCacheLimit(5))} />
-            <Chip label="10 GB" onPress={() => void run('10gb', () => engine.setCacheLimit(10))} />
-            <Chip
-              label={busy === 'clear' ? 'Clearing…' : 'Clear cache'}
-              onPress={() => void run('clear', () => engine.clearCache())}
-            />
+          <View style={styles.limit}>
+            <Text style={styles.limitLabel}>Keep up to</Text>
+            <View style={styles.chipRow}>
+              {LIMITS.map(limit => (
+                <Chip
+                  key={limit.gb}
+                  label={limit.label}
+                  // The engine's own default is 1500 MiB, not 1.5 GiB, so
+                  // the match is by percentage rather than by exact bytes.
+                  active={Math.abs(now.cache.cap / (limit.gb * 1024 ** 3) - 1) < 0.05}
+                  onPress={() => void run(`cap-${limit.gb}`, () => engine.setCacheLimit(limit.gb))}
+                />
+              ))}
+            </View>
           </View>
+          <Button
+            label={busy === 'clear' ? 'Clearing…' : 'Clear the cache'}
+            icon="trash-2"
+            tone="quiet"
+            busy={busy === 'clear'}
+            full
+            onPress={() => void run('clear', () => engine.clearCache())}
+          />
         </Card>
       </Section>
 
@@ -114,7 +136,9 @@ const styles = StyleSheet.create({
   accountName: { ...type.headline, color: color.ink },
   accountSub: { ...type.caption, color: color.inkDim },
 
+  limit: { gap: space.sm, marginTop: space.sm },
+  limitLabel: { ...type.body, color: color.inkMuted },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
 
   note: { ...type.small, color: color.danger, marginTop: space.md },
-});
+});
