@@ -20,10 +20,20 @@ export function pairedAudio(videoId?: string): Track | null {
   return pairs.get(videoId) ?? null;
 }
 
+/**
+ * The catalogue sends a length as `durationSec`; the player reads `duration`.
+ * Without it the clock drops to 0:00 until the new stream reports its own.
+ */
+function withDuration(found: Track | null): Track | null {
+  if (!found) return null;
+  const secs = found.duration ?? (found as { durationSec?: number }).durationSec ?? 0;
+  return secs > 0 ? { ...found, duration: secs } : found;
+}
+
 /** The music video for a song, or null when the catalogue has none. */
 export async function findVideo(track: Track): Promise<Track | null> {
   const res = await content.videoFind(track).catch(() => null);
-  const found = res?.ok ? res.data?.track ?? null : null;
+  const found = withDuration(res?.ok ? res.data?.track ?? null : null);
   if (!found || !found.videoId || found.videoId === track.videoId) return null;
   return found;
 }
@@ -31,7 +41,7 @@ export async function findVideo(track: Track): Promise<Track | null> {
 /** The plain audio track for a video, or null when there is no separate one. */
 export async function findSong(track: Track): Promise<Track | null> {
   const res = await content.songFind(track).catch(() => null);
-  const found = res?.ok ? res.data?.track ?? null : null;
+  const found = withDuration(res?.ok ? res.data?.track ?? null : null);
   if (!found || !found.videoId || found.videoId === track.videoId) return null;
   return found;
 }

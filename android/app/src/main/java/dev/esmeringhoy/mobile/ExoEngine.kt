@@ -13,6 +13,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -94,7 +95,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     // Sound and picture, in the order they are worth having: the itags the
     // music client offers for the same video, from the best it decodes down.
     private val AUDIO_ITAGS = intArrayOf(140, 139, 251, 250, 249)
-    private val VIDEO_ITAGS = intArrayOf(136, 135, 134, 133, 160, 137, 248, 247, 278, 244, 243, 242)
+    private val VIDEO_ITAGS = intArrayOf(135, 134, 133, 160, 136, 137, 248, 247, 278, 244, 243, 242)
 
     private val resolveFile = File(context.filesDir, "resolve-cache.json")
 
@@ -122,6 +123,11 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     // callbacks run elsewhere and must never touch ExoPlayer: it throws
     // "Player is accessed on the wrong thread".
     @Volatile private var posMs: Long = 0
+    // A seek asked for while the next stream is still opening has to be
+    // re-applied once it is ready, and the clock has to hold the target until
+    // then — otherwise it drops to 0:00 for the second the load takes.
+    @Volatile private var pendingSeekMs: Long = -1
+    @Volatile private var pendingSeekAt: Long = 0
     @Volatile private var durMs: Long = 0
     @Volatile private var advancing = false
 
@@ -225,8 +231,19 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
     private val ticker = object : Runnable {
         override fun run() {
             val p = player ?: return
-            posMs = p.currentPosition.coerceAtLeast(0)
-            durMs = p.duration.coerceAtLeast(0)
+            // A player that is still preparing reports zero for both, and
+            // writing that through is the 0:00 flash on every track change.
+            if (p.playbackState == Player.STATE_READY) {
+                val pending = pendingSeekMs
+                if (pending >= 0) {
+                    if (kotlin.math.abs(p.currentPosition - pending) > 1500) p.seekTo(pending)
+                    else pendingSeekMs = -1
+                    posMs = pending
+                } else {
+                    posMs = p.currentPosition.coerceAtLeast(0)
+                }
+            }
+            if (p.duration > 0) durMs = p.duration
             tickCount++
             if (tickCount % 4 == 0) {
                 emitPosition()
@@ -387,10 +404,11 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             if (videoId.isEmpty()) return false
             track = json
             status = "loading"
-            posMs = 0
             loadStartedAt = System.currentTimeMillis()
             reportedAudio = false
-            durMs = (json.optDouble("duration", 0.0) * 1000).toLong()
+            val incoming = (json.optDouble("duration", 0.0) * 1000).toLong()
+            if (incoming > 0) durMs = incoming
+            if (android.os.SystemClock.elapsedRealtime() - pendingSeekAt > 2000) pendingSeekMs = -1
             EngineEvents.emit(
                 "player:track-changed",
                 JSONObject()
@@ -927,12 +945,15 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                 val json = JSONObject(response.body?.string() ?: return null)
                 val formats = json.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
                     ?: return null
-                for (want in want) {
+                for (itag in want) {
                     for (i in 0 until formats.length()) {
                         val format = formats.optJSONObject(i) ?: continue
-                        if (format.optInt("itag") != want) continue
+                        if (format.optInt("itag") != itag) continue
                         val url = stripRangeWindow(format.optString("url", ""))
-                        if (url.isNotEmpty()) return url
+                        if (url.isNotEmpty()) {
+                            if (want === VIDEO_ITAGS) android.util.Log.i("EsmVideo", "picture itag $itag")
+                            return url
+                        }
                     }
                 }
                 null
@@ -1107,6 +1128,8 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         if (player == null) return false
         val target = (secs.coerceAtLeast(0.0) * 1000).toLong()
         posMs = target
+        pendingSeekMs = target
+        pendingSeekAt = android.os.SystemClock.elapsedRealtime()
         onMain { player?.seekTo(target) }
         return true
     }
@@ -1126,6 +1149,7 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
         onMain {
             videoView = view
             if (view == null) {
+                videoPlayer?.pause()
                 videoPlayer?.setVideoTextureView(null)
                 return@onMain
             }
@@ -1166,10 +1190,12 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
                         android.util.Log.w("EsmVideo", "no picture url for $id")
                         return@onMain
                     }
-                    created.setMediaItem(MediaItem.fromUri(url))
+                    created.setMediaItem(
+                        MediaItem.fromUri(url),
+                        (positionSec.coerceAtLeast(0.0) * 1000).toLong(),
+                    )
                     created.prepare()
                     lastSeekAt = android.os.SystemClock.elapsedRealtime()
-                    created.seekTo((positionSec.coerceAtLeast(0.0) * 1000).toLong())
                     created.playWhenReady = true
                 }
             }
@@ -1188,13 +1214,28 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             val created = videoPlayer ?: return@onMain
             val target = (positionSec.coerceAtLeast(0.0) * 1000).toLong()
             val now = android.os.SystemClock.elapsedRealtime()
-            val drift = kotlin.math.abs(created.currentPosition - target)
-            if (drift > 900 && now - lastSeekAt > 1500) {
+            val drift = created.currentPosition - target
+            if (kotlin.math.abs(drift) > 2000 && now - lastSeekAt > 1500) {
                 lastSeekAt = now
+                created.playbackParameters = PlaybackParameters(1f)
                 created.seekTo(target)
+            } else {
+                val speed = when {
+                    drift > 300 -> 0.95f
+                    drift < -300 -> 1.05f
+                    else -> 1f
+                }
+                if (created.playbackParameters.speed != speed) {
+                    created.playbackParameters = PlaybackParameters(speed)
+                }
             }
             if (created.playWhenReady == paused) created.playWhenReady = !paused
         }
+    }
+
+    /** The window went away (home, another app): stop decoding frames. */
+    fun setVideoVisible(visible: Boolean) {
+        if (!visible) onMain { videoPlayer?.pause() }
     }
 
     fun stopVideo() {
@@ -1219,8 +1260,12 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             { id: String, fresh: Boolean -> resolveVideoUrl(id, fresh) },
             { videoId ?: "" },
         )
+        val load = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
+            .build()
         return ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(stream))
+            .setLoadControl(load)
             .build()
             .apply {
                 volume = 0f

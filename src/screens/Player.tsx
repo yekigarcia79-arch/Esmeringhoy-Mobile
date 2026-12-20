@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
+  Image,
   Linking,
   ScrollView,
   Share,
@@ -116,7 +117,7 @@ export function PlayerScreen({
   const videoWidth = Math.max(200, width - space.xl * 2);
   const { pos, duration } = useProgress();
   const track = now.track;
-  const playing = now.state === 'playing';
+  const playing = now.state === 'playing' || now.state === 'loading';
   const { lines, shuffle, repeat, offset: lyricOffset, refresh } = useServerSide(track?.videoId);
 
   // The sheet fills the window, but the window is not always the container:
@@ -125,48 +126,36 @@ export function PlayerScreen({
   const [measured, setMeasured] = useState(0);
   const pageHeight = measured || height;
   const compact = pageHeight < 700;
+  // The card has to leave the header, the words and the controls their own
+  // room: a third of the screen is what fits without crowding them.
+  const artSize = Math.min(videoWidth, Math.round(pageHeight * 0.33));
   const reducedMotion = useReducedMotion();
 
   const scroll = useRef<ScrollView>(null);
   const scrollY = useRef(new Animated.Value(0)).current;
 
-  // The lyric card is a tooltip, not a second screen: one short scroll lifts
-  // it over the player, which stays exactly where it is. Its measured height
-  // is the whole scroll range, so the snap always lands on "shown" or "hidden".
-  const [cardHeight, setCardHeight] = useState(220);
-  const reveal = cardHeight + 24;
-
+  // Two pages, one screen each: the player, then the lyrics. A swipe moves
+  // the page itself, the way the reference does, instead of lifting a card
+  // over a player that stays put.
   const goToLyrics = useCallback(() => {
-    scroll.current?.scrollTo({ y: reveal, animated: true });
-  }, [reveal]);
-
-  // The card is pinned to the bottom of the player and slides up by the scroll
-  // offset, so its own height never has to match the scroll range: a long
-  // lyric grows the card upward instead of pushing it off the screen.
-  const cardSlide = scrollY.interpolate({
-    inputRange: [0, reveal],
-    outputRange: [cardHeight + 48, 0],
-    extrapolate: 'clamp',
-  });
-  const cardFade = scrollY.interpolate({
-    inputRange: [0, reveal * 0.45],
-    outputRange: [0, 1],
-    extrapolate: 'clamp',
-  });
-  const playerDim = scrollY.interpolate({
-    inputRange: [0, reveal],
-    outputRange: [1, 0.55],
-    extrapolate: 'clamp',
-  });
+    scroll.current?.scrollTo({ y: pageHeight, animated: true });
+  }, [pageHeight]);
   const artScale = scrollY.interpolate({
-    inputRange: [0, reveal],
+    inputRange: [0, pageHeight],
     outputRange: [1, 1.03],
     extrapolate: 'clamp',
   });
+  // The bed is the view behind the page, not a wallpaper stuck to the glass:
+  // it drifts up as the page scrolls, so the screen moves as one piece.
+  const bedShift = scrollY.interpolate({
+    inputRange: [0, pageHeight],
+    outputRange: [0, -pageHeight * 0.22],
+    extrapolate: 'clamp',
+  });
 
-  const [artStep, setArtStep] = useState(0);
-  useEffect(() => setArtStep(0), [track?.videoId]);
-  const backdrop = artworkLadder(track?.thumb)[artStep];
+  // The cover belongs to the song, not to the upload the picture comes from:
+  // watching the video must not swap the artwork out from under the screen.
+  const artRef = useRef<Track | null>(null);
 
   // The shift set on the lyrics sheet moves this line with it.
   const active = lines.reduce(
@@ -176,11 +165,11 @@ export function PlayerScreen({
   const line = active >= 0 ? lines[active]?.text ?? '' : '';
 
   // Three lines, the way the reference card reads: the one before the voice,
-  // the voice itself, the one after.
-  const cardStart = Math.max(0, active - 1);
-  const cardLines = lines
-    .slice(cardStart, cardStart + 3)
-    .map((entry, index) => ({ index: cardStart + index, text: entry.text ?? '' }))
+  // the voice itself, the one after. A small card, not a second screen.
+  const windowStart = Math.max(0, active - 1);
+  const lyricWindow = lines
+    .slice(windowStart, windowStart + 3)
+    .map((entry, index) => ({ index: windowStart + index, text: entry.text ?? '' }))
     .filter(entry => entry.text);
 
   // The artwork slides in with the sheet instead of appearing already there.
@@ -208,6 +197,28 @@ export function PlayerScreen({
   const [videoBusy, setVideoBusy] = useState(false);
   const [videoFor, setVideoFor] = useState('');
   const videoForRef = useRef('');
+
+  const art = videoMode && artRef.current ? artRef.current : track;
+  const [artStep, setArtStep] = useState(0);
+  useEffect(() => setArtStep(0), [art?.videoId]);
+  const ladder = artworkLadder(art?.thumb);
+  const backdrop = ladder[artStep];
+  // The blurred bed is the small rendition: blurring a 320 px file looks the
+  // same as blurring a 1280 px one and costs a fraction of the work.
+  const blurSource = ladder[Math.min(2, Math.max(0, ladder.length - 1))];
+  const [shownBackdrop, setShownBackdrop] = useState(backdrop);
+  useEffect(() => {
+    if (!backdrop) return undefined;
+    let alive = true;
+    Image.prefetch(backdrop)
+      .catch(() => false)
+      .then(() => {
+        if (alive) setShownBackdrop(backdrop);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [backdrop]);
 
   useEffect(() => {
     setShuffleOn(shuffle);
@@ -260,6 +271,7 @@ export function PlayerScreen({
       }
       const at = pos;
       videoForRef.current = '';
+      artRef.current = null;
       setVideoMode(false);
       onPlay(back);
       carryTo(at);
@@ -279,6 +291,7 @@ export function PlayerScreen({
       return;
     }
     video.rememberPair(found.videoId, track);
+    artRef.current = track;
     const at = pos;
     videoForRef.current = found.videoId;
     setVideoFor(found.videoId);
@@ -297,6 +310,7 @@ export function PlayerScreen({
     if (!id) return;
     if (videoForRef.current && id !== videoForRef.current) {
       videoForRef.current = '';
+      artRef.current = null;
       setVideoFor('');
       setVideoMode(false);
     }
@@ -334,15 +348,17 @@ export function PlayerScreen({
           StyleSheet.absoluteFill,
           {
             opacity: enter,
-            transform: reducedMotion ? undefined : [{ scale: artScale }],
+            transform: reducedMotion
+              ? undefined
+              : [{ translateY: bedShift }, { scale: artScale }],
           },
         ]}>
-        {backdrop ? (
+        {blurSource ? (
           <Animated.Image
-            key={backdrop}
-            source={{ uri: backdrop }}
+            key={blurSource}
+            source={{ uri: blurSource }}
             resizeMode="cover"
-            onError={() => setArtStep(step => Math.min(step + 1, artworkLadder(track?.thumb).length - 1))}
+            blurRadius={44}
             style={StyleSheet.absoluteFill}
           />
         ) : null}
@@ -360,11 +376,7 @@ export function PlayerScreen({
       <Animated.ScrollView
         ref={scroll}
         style={StyleSheet.absoluteFill}
-        contentContainerStyle={{ height: pageHeight + reveal }}
-        snapToInterval={reveal}
-        snapToAlignment="start"
-        decelerationRate="fast"
-        disableIntervalMomentum
+        contentContainerStyle={{ paddingBottom: space.xl }}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={16}
         bounces={false}
@@ -375,15 +387,8 @@ export function PlayerScreen({
         {/* ---------------------------------------------------------- player
             The page is counter-translated by the scroll offset, so the player
             holds still while the card slides over it. */}
-        <Animated.View
-          style={[
-            styles.page,
-            { height: pageHeight },
-            { transform: [{ translateY: scrollY }] },
-          ]}>
-          {/* The dim belongs to the player's content, not to the page: the
-              card sits in the same page and has to stay fully lit. */}
-          <Animated.View style={[styles.pageFill, { opacity: playerDim }]}>
+        <View style={[styles.page, { height: pageHeight }]}>
+          <View style={styles.pageFill}>
           <View style={styles.topBar}>
             <Press
               onPress={onClose}
@@ -399,7 +404,22 @@ export function PlayerScreen({
             <View style={styles.topSpacer} />
           </View>
 
-          <View style={[styles.middle, compact && styles.middleCompact]}>
+          <View
+            style={[
+              styles.middle,
+              compact && styles.middleCompact,
+              videoMode && styles.middleVideo,
+            ]}>
+            {!videoMode && shownBackdrop ? (
+              <View style={[styles.artCard, { width: artSize, height: artSize }]}>
+                <Image
+                  source={{ uri: shownBackdrop }}
+                  resizeMode="cover"
+                  style={StyleSheet.absoluteFill}
+                />
+              </View>
+            ) : null}
+
             {videoMode ? (
               // The picture takes the top of the queue, the way a video does in
               // every player: one 16:9 frame, its own edges, the words below it
@@ -409,6 +429,13 @@ export function PlayerScreen({
                   styles.videoPanel,
                   { width: videoWidth, height: Math.round((videoWidth * 9) / 16) },
                 ]}>
+                {shownBackdrop ? (
+                  <Image
+                    source={{ uri: shownBackdrop }}
+                    resizeMode="cover"
+                    style={StyleSheet.absoluteFill}
+                  />
+                ) : null}
                 <VideoSurface videoId={videoFor} position={pos} paused={!playing} />
               </View>
             ) : line ? (
@@ -424,6 +451,7 @@ export function PlayerScreen({
             {track ? (
               <Press
                 onPress={() => void switchToVideo()}
+                hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel={videoMode ? 'Switch to the audio track' : 'Switch to the music video'}
                 style={styles.videoPill}>
@@ -438,7 +466,7 @@ export function PlayerScreen({
           <View style={styles.bottom}>
             <View style={styles.trackRow}>
               <View style={styles.trackArt}>
-                <ArtworkSquare uri={backdrop} label={track?.title} />
+                <ArtworkSquare uri={shownBackdrop} label={track?.title} />
               </View>
               <View style={styles.trackText}>
                 <Text style={styles.trackTitle} numberOfLines={1}>
@@ -574,64 +602,47 @@ export function PlayerScreen({
               <Icon name="arrow-down" size={15} tint="rgba(255,255,255,0.7)" />
             </Press>
           </View>
-          </Animated.View>
+          </View>
+        </View>
 
-          {/* -------------------------------------------------------- lyrics
-              A card, not a screen: it rises over the bottom of the player the
-              way the reference does, and the player above it stays readable. */}
-          <Animated.View
-            onLayout={event => setCardHeight(Math.round(event.nativeEvent.layout.height))}
-            style={[styles.cardWrap, { opacity: cardFade, transform: [{ translateY: cardSlide }] }]}>
+        {/* ---------------------------------------------------------- lyrics
+            A box under the player, in the flow: scrolling down brings it into
+            view and leaves it there, instead of a card that slides over a
+            player pinned in place. */}
+        <View style={styles.lyricsBox}>
+          <View style={styles.lyricsHead}>
+            <Text style={styles.lyricsTitle}>Lyrics</Text>
             <Press
               onPress={onLyrics}
+              hitSlop={12}
               accessibilityRole="button"
               accessibilityLabel="Open the full lyric screen"
-              style={styles.card}>
-              <View style={styles.cardHead}>
-                <Text style={styles.cardTitle}>Lyrics</Text>
-                <View style={styles.cardActions}>
-                  <Press
-                    onPress={() => void share()}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel="Share this track"
-                    style={styles.cardButton}>
-                    <Icon name="share" size={17} tint={color.ink} />
-                  </Press>
-                  <Press
-                    onPress={onLyrics}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel="Expand lyrics"
-                    style={styles.cardButton}>
-                    <Icon name="expand" size={17} tint={color.ink} />
-                  </Press>
-                </View>
-              </View>
-
-              <View style={styles.cardBody}>
-                {cardLines.length > 0 ? (
-                  cardLines.map(entry => (
-                    <Text
-                      key={`${entry.index}-${entry.text}`}
-                      numberOfLines={2}
-                      style={[
-                        styles.cardLine,
-                        entry.index === active && styles.cardLineActive,
-                        entry.index < active && styles.cardLinePast,
-                      ]}>
-                      {entry.text}
-                    </Text>
-                  ))
-                ) : (
-                  <Text style={styles.cardEmpty}>
-                    {track ? 'No timed lyrics for this track' : 'Nothing playing'}
-                  </Text>
-                )}
-              </View>
+              style={styles.lyricsButton}>
+              <Icon name="expand" size={18} tint={color.ink} />
             </Press>
-          </Animated.View>
-        </Animated.View>
+          </View>
+
+          <View style={styles.lyricsBody}>
+            {lyricWindow.length > 0 ? (
+              lyricWindow.map(entry => (
+                <Text
+                  key={`${entry.index}-${entry.text}`}
+                  numberOfLines={2}
+                  style={[
+                    styles.lyricRow,
+                    entry.index === active && styles.lyricRowActive,
+                    entry.index < active && styles.lyricRowPast,
+                  ]}>
+                  {entry.text}
+                </Text>
+              ))
+            ) : (
+              <Text style={styles.lyricRowPast}>
+                {track ? 'No timed lyrics for this track' : 'Nothing playing'}
+              </Text>
+            )}
+          </View>
+        </View>
       </Animated.ScrollView>
     </View>
   );
@@ -669,6 +680,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     overflow: 'hidden',
     backgroundColor: '#000',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.12)',
   },
   bottomFade: {
     position: 'absolute',
@@ -709,6 +722,7 @@ const styles = StyleSheet.create({
     gap: space.lg,
   },
   middleCompact: { paddingBottom: space.md },
+  middleVideo: { justifyContent: 'center' },
   lyricLine: {
     color: '#fff',
     fontSize: 27,
@@ -727,9 +741,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.sm,
     paddingHorizontal: space.md,
-    height: 38,
+    height: 44,
     borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(0,0,0,0.55)',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255,255,255,0.14)',
   },
@@ -821,18 +835,33 @@ const styles = StyleSheet.create({
   },
   hintText: { color: 'rgba(255,255,255,0.75)', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
 
-  cardWrap: { position: 'absolute', left: 0, right: 0, bottom: 18, paddingHorizontal: 14 },
-  card: {
+  // The cover as a card on the blurred bed, the way the reference reads:
+  // the picture keeps its own edges instead of being stretched to the screen.
+  artCard: {
+    alignSelf: 'center',
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    backgroundColor: color.surfaceRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+
+  lyricsBox: {
+    marginHorizontal: space.lg,
+    marginTop: space.md,
     backgroundColor: '#1b1b1f',
     borderRadius: radius.lg,
     paddingHorizontal: space.lg,
     paddingTop: space.md,
-    paddingBottom: space.md,
+    paddingBottom: space.lg,
   },
-  cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cardTitle: { color: color.ink, fontSize: 20, fontWeight: '800', letterSpacing: -0.2 },
-  cardActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  cardButton: {
+  lyricsHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  lyricsTitle: { color: color.ink, fontSize: 20, fontWeight: '800', letterSpacing: -0.2 },
+  lyricsButton: {
     width: 34,
     height: 34,
     borderRadius: 17,
@@ -840,11 +869,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.09)',
   },
-  // A fixed body height keeps the card — and so the scroll's snap distance —
-  // the same whether a lyric wraps to one row or two.
-  cardBody: { marginTop: space.sm, height: 156, justifyContent: 'center', gap: 6 },
-  cardLine: { color: 'rgba(255,255,255,0.45)', fontSize: 16, lineHeight: 22, fontWeight: '700' },
-  cardLinePast: { color: 'rgba(255,255,255,0.3)' },
-  cardLineActive: { color: '#fff', fontSize: 19, lineHeight: 26, fontWeight: '800' },
-  cardEmpty: { color: 'rgba(255,255,255,0.45)', fontSize: 15, fontWeight: '600' },
+  // The card sizes to its three lines: in the flow there is no snap distance
+  // to keep constant, so a wrapped line may grow it instead of being cut.
+  lyricsBody: { marginTop: space.sm, gap: 4 },
+  lyricRow: { color: 'rgba(255,255,255,0.55)', fontSize: 16, lineHeight: 22, fontWeight: '700' },
+  lyricRowPast: { color: 'rgba(255,255,255,0.3)' },
+  lyricRowActive: { color: '#fff', fontSize: 19, lineHeight: 26, fontWeight: '800' },
 });

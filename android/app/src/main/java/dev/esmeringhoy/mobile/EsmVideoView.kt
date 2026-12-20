@@ -3,6 +3,7 @@ package dev.esmeringhoy.mobile
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.view.TextureView
+import android.view.View
 import com.facebook.react.bridge.Dynamic
 import com.facebook.react.uimanager.SimpleViewManager
 import com.facebook.react.uimanager.ThemedReactContext
@@ -74,6 +75,11 @@ class EsmVideoView(context: Context) : TextureView(context) {
         super.onAttachedToWindow()
         EsmEngineHolder.exo?.attachVideoView(this)
         videoId?.let { EsmEngineHolder.exo?.setVideo(it, position) }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        EsmEngineHolder.exo?.setVideoVisible(visibility == View.VISIBLE)
     }
 
     override fun onDetachedFromWindow() {
