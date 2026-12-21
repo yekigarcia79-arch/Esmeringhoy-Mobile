@@ -116,6 +116,9 @@ export function PlayerScreen({
   const { height, width } = useWindowDimensions();
   const videoWidth = Math.max(200, width - space.xl * 2);
   const { pos, duration } = useProgress();
+  // The position at the moment a lookup answers, not the one this render saw.
+  const posRef = useRef(pos);
+  posRef.current = pos;
   const track = now.track;
   const playing = now.state === 'playing' || now.state === 'loading';
   const { lines, shuffle, repeat, offset: lyricOffset, refresh } = useServerSide(track?.videoId);
@@ -278,6 +281,20 @@ export function PlayerScreen({
       return;
     }
 
+    // A video upload is already the picture. Asking the catalogue for "the
+    // video of this video" is how a sped-up lyric re-upload ends up on screen.
+    const knownSong = video.pairedAudio(track.videoId) ?? null;
+    const isVideo = knownSong !== null
+      || track.video === true
+      || /official\s+(music\s+)?video|music\s+video/i.test(track.title || '');
+    if (isVideo) {
+      artRef.current = knownSong;
+      videoForRef.current = track.videoId;
+      setVideoFor(track.videoId);
+      setVideoMode(true);
+      return;
+    }
+
     setVideoBusy(true);
     say('Finding the video…');
     let found: Track | null = null;
@@ -310,13 +327,32 @@ export function PlayerScreen({
     if (resumedVideo.current) return;
     const id = track?.videoId;
     if (!id) return;
-    const known = video.pairedAudio(id);
-    if (known) {
+
+    // The pair is a cache, and a cache can be older than the catalogue's
+    // answer: a wrong video found before the lookup got better would
+    // otherwise be resumed forever. So the pair is shown at once and then
+    // checked, and a different answer replaces it.
+    const resume = (song: Track) => {
       resumedVideo.current = true;
-      artRef.current = known;
+      artRef.current = song;
       videoForRef.current = id;
       setVideoFor(id);
       setVideoMode(true);
+      void video.findVideo(song).then(fresh => {
+        if (!fresh || fresh.videoId === id) return;
+        video.rememberPair(fresh.videoId, song);
+        void cmd('videoPair', { videoId: fresh.videoId, song });
+        const at = posRef.current;
+        videoForRef.current = fresh.videoId;
+        setVideoFor(fresh.videoId);
+        onPlay(fresh);
+        carryTo(at);
+      });
+    };
+
+    const known = video.pairedAudio(id);
+    if (known) {
+      resume(known);
       return;
     }
     // A restart empties the map; the account still knows the pair.
@@ -324,12 +360,8 @@ export function PlayerScreen({
     void content.state().then(res => {
       const song = res.ok ? res.data?.videoOf ?? null : null;
       if (!alive || !song || resumedVideo.current) return;
-      resumedVideo.current = true;
       video.rememberPair(id, song);
-      artRef.current = song;
-      videoForRef.current = id;
-      setVideoFor(id);
-      setVideoMode(true);
+      resume(song);
     });
     return () => {
       alive = false;

@@ -38,6 +38,8 @@ export interface Track {
   thumb?: string;
   /** "1.2M views" when the server knows the count. */
   plays?: string;
+  /** Set on a video result: this upload is the picture, not the art track. */
+  video?: boolean;
 }
 
 export interface Artist {
