@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
@@ -1269,6 +1270,9 @@ class ExoEngine(private val context: Context, private val baseUrl: String) {
             .build()
             .apply {
                 volume = 0f
+                // Fill the frame: a cinematic upload is wider than 16:9, and
+                // letterboxing it inside the panel reads as a bug, not a ratio.
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         android.util.Log.e("EsmVideo", "error ${error.errorCodeName}", error)

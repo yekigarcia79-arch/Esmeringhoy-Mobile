@@ -128,6 +128,8 @@ export interface AppSnapshot {
   resume?: { p: number; d: number } | null;
   /** The one track that was left unfinished, and where — the saved place. */
   saved?: SavedPlace | null;
+  /** The song a video upload was found for, when the current track is a video. */
+  videoOf?: Track | null;
   [key: string]: unknown;
 }
 

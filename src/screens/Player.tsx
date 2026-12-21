@@ -12,7 +12,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 
-import { content, player, type Track } from '../services/api';
+import { cmd, content, player, type Track } from '../services/api';
 import { engine, formatTime } from '../services/engine';
 import * as video from '../services/video';
 import { useProgress } from '../playback';
@@ -291,6 +291,7 @@ export function PlayerScreen({
       return;
     }
     video.rememberPair(found.videoId, track);
+    void cmd('videoPair', { videoId: found.videoId, song: track });
     artRef.current = track;
     const at = pos;
     videoForRef.current = found.videoId;
@@ -299,6 +300,41 @@ export function PlayerScreen({
     onPlay(found);
     carryTo(at);
   }, [onPlay, pos, say, track, videoBusy, videoMode]);
+
+  // Closing the sheet does not stop the picture: the engine is still playing
+  // the upload. Reopening on a track the pair map knows as a video has to come
+  // back watching it, or the pill offers to find a video for a video and the
+  // search comes back empty.
+  const resumedVideo = useRef(false);
+  useEffect(() => {
+    if (resumedVideo.current) return;
+    const id = track?.videoId;
+    if (!id) return;
+    const known = video.pairedAudio(id);
+    if (known) {
+      resumedVideo.current = true;
+      artRef.current = known;
+      videoForRef.current = id;
+      setVideoFor(id);
+      setVideoMode(true);
+      return;
+    }
+    // A restart empties the map; the account still knows the pair.
+    let alive = true;
+    void content.state().then(res => {
+      const song = res.ok ? res.data?.videoOf ?? null : null;
+      if (!alive || !song || resumedVideo.current) return;
+      resumedVideo.current = true;
+      video.rememberPair(id, song);
+      artRef.current = song;
+      videoForRef.current = id;
+      setVideoFor(id);
+      setVideoMode(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [track?.videoId]);
 
   // A new track is a new picture: the video belongs to the upload it was
   // found for, so anything else ends watching. The id is held in a ref
