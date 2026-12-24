@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class EsmEnginePackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-        listOf(EsmEngineModule(reactContext), SecureStoreModule(reactContext))
+        listOf(EsmEngineModule(reactContext), SecureStoreModule(reactContext), EsmImagePickerModule(reactContext))
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
         listOf(EsmVideoViewManager())

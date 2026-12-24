@@ -1,9 +1,10 @@
 import React, { useCallback, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { readableError } from '../services/api';
+import { avatarUri, readableError, type User } from '../services/api';
 import { engine, formatBytes } from '../services/engine';
 import { color, radius, space, type } from '../theme/theme';
+import { Avatar } from '../components/Avatar';
 import {
   Button,
   Card,
@@ -26,10 +27,12 @@ const LIMITS: Array<{ gb: number; label: string }> = [
 export function ProfileScreen({
   now,
   user,
+  onEditProfile,
   onSignOut,
   onRefresh,
 }: CommonProps & {
-  user: string | null;
+  user: User | null;
+  onEditProfile: () => void;
   onSignOut: () => void;
   onRefresh: () => void;
 }): React.JSX.Element {
@@ -53,22 +56,27 @@ export function ProfileScreen({
   );
 
   const cacheRatio = now.cache.cap > 0 ? now.cache.bytes / now.cache.cap : 0;
-  const initial = (user ?? '?').trim().charAt(0).toUpperCase() || '?';
+  const username = user?.username ?? '';
+  const displayName = user?.displayName || username || 'Signed in';
+  const sub = user?.displayName ? `@${username}` : 'One account, every device';
 
   return (
     <ScreenScroll>
       <Header title="You" />
 
       <View style={styles.account}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarLetter}>{initial}</Text>
+        <View style={styles.accountTop}>
+          <Avatar uri={avatarUri(user)} name={displayName} size={64} style={styles.avatarRing} />
+          <View style={styles.accountBody}>
+            <Text style={styles.accountName} numberOfLines={1}>
+              {displayName}
+            </Text>
+            <Text style={styles.accountSub} numberOfLines={1}>
+              {sub}
+            </Text>
+          </View>
         </View>
-        <View style={styles.accountBody}>
-          <Text style={styles.accountName} numberOfLines={1}>
-            {user ?? 'Signed in'}
-          </Text>
-          <Text style={styles.accountSub}>One account across every device</Text>
-        </View>
+        <Button label="Edit profile" icon="pencil" tone="quiet" full onPress={onEditProfile} />
       </View>
 
       <Section title="STORAGE">
@@ -113,8 +121,6 @@ export function ProfileScreen({
 
 const styles = StyleSheet.create({
   account: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: space.md,
     marginTop: space.xl,
     padding: space.md,
@@ -123,15 +129,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: color.line,
   },
-  avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: radius.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: color.surfaceHigh,
-  },
-  avatarLetter: { ...type.title, fontSize: 20, color: color.ink },
+  accountTop: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  avatarRing: { borderWidth: 1, borderColor: color.lineStrong },
   accountBody: { flex: 1, gap: 2 },
   accountName: { ...type.headline, color: color.ink },
   accountSub: { ...type.caption, color: color.inkDim },
@@ -141,4 +140,4 @@ const styles = StyleSheet.create({
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
 
   note: { ...type.small, color: color.danger, marginTop: space.md },
-});
+});

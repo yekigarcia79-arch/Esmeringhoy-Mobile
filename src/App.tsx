@@ -5,6 +5,7 @@ import { AuthScreen } from './AuthScreen';
 import { AlbumScreen } from './screens/Album';
 import { ArtistPicker } from './screens/ArtistPicker';
 import { ArtistScreen } from './screens/Artist';
+import { EditProfileScreen } from './screens/EditProfile';
 import { HomeScreen } from './screens/Home';
 import { ImportScreen } from './screens/Import';
 import { LibraryScreen } from './screens/Library';
@@ -15,9 +16,9 @@ import { ProfileScreen } from './screens/Profile';
 import { QueueScreen } from './screens/Queue';
 import { SearchScreen } from './screens/Search';
 import type { Now } from './screens/types';
-import { auth, cmd, content, type Track } from './services/api';
+import { auth, cmd, content, type Track, type User } from './services/api';
 import { engine, eventPayload, formatTime, type EngineSnapshot } from './services/engine';
-import { clearSession, loadSession } from './services/session';
+import { clearSession, loadSession, updateCachedUser } from './services/session';
 import { trackIdFromUrl } from './services/share';
 import { ProgressContext, type Progress } from './playback';
 import { TabBar, type TabKey } from './components/TabBar';
@@ -38,7 +39,7 @@ const EMPTY_NOW: Now = {
   cache: { bytes: 0, entries: 0, cap: 0 },
 };
 
-type Overlay = 'player' | 'queue' | 'lyrics' | 'playlist' | 'artist' | 'album' | 'import';
+type Overlay = 'player' | 'queue' | 'lyrics' | 'playlist' | 'artist' | 'album' | 'import' | 'profile';
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -102,7 +103,7 @@ function Shell(): React.JSX.Element {
   const [progress, setProgress] = useState<Progress>({ pos: 0, duration: 0 });
   const [ready, setReady] = useState(false);
   const [fatal, setFatal] = useState<string | null>(null);
-  const [user, setUser] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   // A new account has nobody followed, so the server puts it behind its artist
   // gate. The tabs stay unmounted until that gate is answered.
@@ -168,7 +169,7 @@ function Shell(): React.JSX.Element {
       }
       const restored = await loadSession();
       if (mounted.current) {
-        setUser(restored?.username ?? null);
+        setUser(restored);
         setAuthChecked(true);
       }
     };
@@ -324,7 +325,7 @@ function Shell(): React.JSX.Element {
     setSheetVisible(false);
   }, []);
 
-  const onSignedIn = useCallback((signed: { username?: string } | null) => {
+  const onSignedIn = useCallback((signed: User | null) => {
     // The token just changed, so everything on screen belongs to the account
     // that left: stop its playback and let the screens remount under the new
     // session instead of showing the previous listener's lists.
@@ -335,14 +336,23 @@ function Shell(): React.JSX.Element {
     setSheetVisible(false);
     setDataRev(value => value + 1);
     setGate('checking');
-    setUser(signed?.username ?? 'signed-in');
+    setUser(signed ?? { username: 'signed-in' });
+  }, []);
+
+  // A profile edit answers the account as the server now sees it. The
+  // cached copy in SecureStore follows, so the next cold start shows the
+  // new name and picture before /auth/me has answered.
+  const onUserChanged = useCallback((next: User) => {
+    setUser(next);
+    void updateCachedUser(next);
   }, []);
 
   // Which account is signed in decides the gate: the server flags an account
   // that follows nobody. A failed check lets the app through — the login is
   // still valid, and blocking on a network hiccup would strand the listener.
+  const signedIn = Boolean(user);
   useEffect(() => {
-    if (!user) {
+    if (!signedIn) {
       setGate('done');
       return undefined;
     }
@@ -354,7 +364,7 @@ function Shell(): React.JSX.Element {
     return () => {
       alive = false;
     };
-  }, [user]);
+  }, [signedIn]);
 
   const closeOverlay = useCallback(() => setSheetVisible(false), []);
 
@@ -387,12 +397,12 @@ function Shell(): React.JSX.Element {
   // Written every few seconds while the music plays, so a call that kills
   // the app, a crash or a battery pull still leaves the last place behind.
   useEffect(() => {
-    if (!ready || !user) return undefined;
+    if (!ready || !signedIn) return undefined;
     const timer = setInterval(() => {
       if (now.state === 'playing') void savePlace();
     }, 5000);
     return () => clearInterval(timer);
-  }, [now.state, ready, savePlace, user]);
+  }, [now.state, ready, savePlace, signedIn]);
 
   // A pause and leaving the app are both "I am stopping here".
   const wasPlaying = useRef(now.state);
@@ -455,7 +465,7 @@ function Shell(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
-    if (!sharedId || !user || !ready) return undefined;
+    if (!sharedId || !signedIn || !ready) return undefined;
     let alive = true;
     // Cleared after the answer, not before: clearing it here would change the
     // dependency and run the cleanup first, which cancels the very request
@@ -470,7 +480,7 @@ function Shell(): React.JSX.Element {
     return () => {
       alive = false;
     };
-  }, [sharedId, user, ready, onPlay, note]);
+  }, [sharedId, signedIn, ready, onPlay, note]);
 
   // Android's back gesture should unwind the app the way the UI does: close
   // the sheet first, then leave a tab for Home, and only then exit.
@@ -500,7 +510,10 @@ function Shell(): React.JSX.Element {
 
   const openSearch = useCallback(
     (query?: string) => {
-      setSearchSeed(query);
+      // onPress hands its event to the handler, so a button wired straight
+      // to this would seed the search with an event object and the Search
+      // screen would call trim() on it.
+      setSearchSeed(typeof query === 'string' ? query : undefined);
       setTab('search');
     },
     [],
@@ -551,6 +564,7 @@ function Shell(): React.JSX.Element {
           <ProfileScreen
             {...common}
             user={user}
+            onEditProfile={() => openOverlay('profile')}
             onSignOut={() => void onSignOut()}
             onRefresh={() => void refresh()}
           />
@@ -596,7 +610,7 @@ function Shell(): React.JSX.Element {
 
   return (
     <ProgressContext.Provider value={progress}>
-      <LikesProvider key={user}>
+      <LikesProvider key={user.username}>
         <DownloadsProvider>
         <TrackActionsProvider openMenu={openMenu}>
       <View style={styles.root}>
@@ -692,6 +706,9 @@ function Shell(): React.JSX.Element {
               />
             ) : null}
             {overlay === 'import' ? <ImportScreen onDone={closeOverlay} /> : null}
+            {overlay === 'profile' ? (
+              <EditProfileScreen user={user} onUserChanged={onUserChanged} onClose={closeOverlay} />
+            ) : null}
           </Sheet>
         ) : null}
 

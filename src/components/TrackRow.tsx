@@ -78,11 +78,12 @@ export function TrackRow({
   onLongPress?: () => void;
 }): React.JSX.Element {
   const liked = useLikes().ids.has(track.videoId);
-  const toggleLike = useLikes().toggle;
   const { openMenu } = useTrackActions();
   // The artist, then how big the track is — the two things that tell a search
   // row apart from the one above it when the titles read the same.
   const sub = [track.artist || 'Unknown artist', track.plays].filter(Boolean).join(' · ');
+  // The catalogue sends a length as durationSec; the player reads duration.
+  const seconds = track.duration ?? track.durationSec ?? 0;
 
   return (
     // The row and its controls are siblings, not nested: a Pressable inside a
@@ -106,20 +107,27 @@ export function TrackRow({
           </Text>
         </View>
       </Press>
+      {/* The same menu a long press opens: queue, playlist, artist, album
+          and Liked Songs. The icon still says whether the track is in
+          Liked Songs, so the row keeps showing what the menu changed. */}
       <Press
-        onPress={() => void toggleLike(track)}
+        onPress={() => openMenu(track)}
         hitSlop={10}
         accessibilityRole="button"
-        accessibilityLabel={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
-        accessibilityState={{ selected: liked }}
+        accessibilityLabel={`Options for ${track.title}`}
         style={styles.like}>
-        <Icon name="heart" size={18} tint={liked ? color.ink : color.inkMuted} strokeWidth={liked ? 2.6 : 1.8} />
+        <Icon
+          name={liked ? 'check' : 'plus'}
+          size={18}
+          tint={liked ? color.success : color.inkMuted}
+          strokeWidth={3.2}
+        />
       </Press>
       {trailing ??
         (active && playing ? (
           <Equalizer playing />
-        ) : meta || (track.duration ?? 0) > 0 ? (
-          <Text style={styles.meta}>{meta ?? formatTime(track.duration ?? 0)}</Text>
+        ) : meta || seconds > 0 ? (
+          <Text style={styles.meta}>{meta ?? formatTime(seconds)}</Text>
         ) : null)}
     </View>
   );

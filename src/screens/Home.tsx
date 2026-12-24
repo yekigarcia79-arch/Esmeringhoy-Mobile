@@ -18,7 +18,6 @@ import { Press } from '../components/Press';
 import {
   EmptyState,
   Header,
-  IconButton,
   ScreenScroll,
   Section,
   TrackSkeletons,
@@ -191,11 +190,7 @@ export function HomeScreen({
 
   return (
     <ScreenScroll>
-      <Header
-        eyebrow={greeting()}
-        title="Esmeringhoy"
-        right={<IconButton name="search" label="Search" onPress={onSearch} bordered />}
-      />
+      <Header eyebrow={greeting()} title="Esmeringhoy" />
 
       <HeroCard
         now={now}

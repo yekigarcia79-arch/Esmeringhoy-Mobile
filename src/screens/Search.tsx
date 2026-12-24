@@ -72,6 +72,20 @@ export function SearchScreen({
         if (res.ok) {
           setTracks(res.data?.results ?? []);
           setArtistHit(res.data?.artistHit ?? null);
+          // The named rows are on screen now; the rest of the list is
+          // filled in on the server. Follow the fill so the radio rows
+          // appear without another search.
+          if (res.data?.searchFill) {
+            setBusy(false);
+            for (let i = 0; i < 16 && latest.current === target; i++) {
+              await new Promise<void>(resolve => setTimeout(resolve, 250));
+              const st = await content.state();
+              if (!st.ok || latest.current !== target) break;
+              setTracks(st.data?.results ?? []);
+              setArtistHit(st.data?.artistHit ?? null);
+              if (!st.data?.searchFill) break;
+            }
+          }
         } else {
           // A failed call is not an empty catalogue; say so and offer a retry.
           setTracks([]);
@@ -106,10 +120,10 @@ export function SearchScreen({
   useEffect(() => {
     const value = query.trim();
     if (!value || value === ranFor) return undefined;
-    // A search now answers with fifty tracks from the same radio graph, which
-    // costs a couple of requests: long enough that typing does not fire one
-    // per letter, short enough that it still feels like typing.
-    const timer = setTimeout(() => void runRef.current(value), 400);
+    // The server answers with the named rows in one round trip and fills
+    // the rest in the background, so the pause only has to be long enough
+    // that typing does not fire one search per letter.
+    const timer = setTimeout(() => void runRef.current(value), 220);
     return () => clearTimeout(timer);
   }, [query, ranFor]);
 

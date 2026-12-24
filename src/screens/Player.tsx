@@ -201,6 +201,12 @@ export function PlayerScreen({
   const [videoFor, setVideoFor] = useState('');
   const videoForRef = useRef('');
 
+  // Video mode has no lyrics page: a switch made while the lyric sheet
+  // was open lands back on the player instead of on empty space.
+  useEffect(() => {
+    if (videoMode) scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [videoMode]);
+
   const art = videoMode && artRef.current ? artRef.current : track;
   const [artStep, setArtStep] = useState(0);
   useEffect(() => setArtStep(0), [art?.videoId]);
@@ -444,7 +450,7 @@ export function PlayerScreen({
       <Animated.ScrollView
         ref={scroll}
         style={StyleSheet.absoluteFill}
-        contentContainerStyle={{ paddingBottom: space.xl }}
+        contentContainerStyle={videoMode ? undefined : { paddingBottom: space.xl }}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={16}
         bounces={false}
@@ -659,16 +665,19 @@ export function PlayerScreen({
             </View>
 
             {/* The lyric panel is one screen down, so the player says so
-                instead of leaving the gesture to be discovered. */}
-            <Press
-              onPress={goToLyrics}
-              accessibilityRole="button"
-              accessibilityLabel="Show the lyrics"
-              hitSlop={8}
-              style={styles.hint}>
-              <Text style={styles.hintText}>Lyrics</Text>
-              <Icon name="arrow-down" size={15} tint="rgba(255,255,255,0.7)" />
-            </Press>
+                instead of leaving the gesture to be discovered. Video
+                mode has no lyric panel, so the hint goes with it. */}
+            {!videoMode ? (
+              <Press
+                onPress={goToLyrics}
+                accessibilityRole="button"
+                accessibilityLabel="Show the lyrics"
+                hitSlop={8}
+                style={styles.hint}>
+                <Text style={styles.hintText}>Lyrics</Text>
+                <Icon name="arrow-down" size={15} tint="rgba(255,255,255,0.7)" />
+              </Press>
+            ) : null}
           </View>
           </View>
         </View>
@@ -676,41 +685,44 @@ export function PlayerScreen({
         {/* ---------------------------------------------------------- lyrics
             A box under the player, in the flow: scrolling down brings it into
             view and leaves it there, instead of a card that slides over a
-            player pinned in place. */}
-        <View style={styles.lyricsBox}>
-          <View style={styles.lyricsHead}>
-            <Text style={styles.lyricsTitle}>Lyrics</Text>
-            <Press
-              onPress={onLyrics}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Open the full lyric screen"
-              style={styles.lyricsButton}>
-              <Icon name="expand" size={18} tint={color.ink} />
-            </Press>
-          </View>
+            player pinned in place. Video mode turns lyrics off entirely —
+            silently, with no note explaining why. */}
+        {!videoMode ? (
+          <View style={styles.lyricsBox}>
+            <View style={styles.lyricsHead}>
+              <Text style={styles.lyricsTitle}>Lyrics</Text>
+              <Press
+                onPress={onLyrics}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel="Open the full lyric screen"
+                style={styles.lyricsButton}>
+                <Icon name="expand" size={18} tint={color.ink} />
+              </Press>
+            </View>
 
-          <View style={styles.lyricsBody}>
-            {lyricWindow.length > 0 ? (
-              lyricWindow.map(entry => (
-                <Text
-                  key={`${entry.index}-${entry.text}`}
-                  numberOfLines={2}
-                  style={[
-                    styles.lyricRow,
-                    entry.index === active && styles.lyricRowActive,
-                    entry.index < active && styles.lyricRowPast,
-                  ]}>
-                  {entry.text}
+            <View style={styles.lyricsBody}>
+              {lyricWindow.length > 0 ? (
+                lyricWindow.map(entry => (
+                  <Text
+                    key={`${entry.index}-${entry.text}`}
+                    numberOfLines={2}
+                    style={[
+                      styles.lyricRow,
+                      entry.index === active && styles.lyricRowActive,
+                      entry.index < active && styles.lyricRowPast,
+                    ]}>
+                    {entry.text}
+                  </Text>
+                ))
+              ) : (
+                <Text style={styles.lyricRowPast}>
+                  {track ? 'No timed lyrics for this track' : 'Nothing playing'}
                 </Text>
-              ))
-            ) : (
-              <Text style={styles.lyricRowPast}>
-                {track ? 'No timed lyrics for this track' : 'Nothing playing'}
-              </Text>
-            )}
+              )}
+            </View>
           </View>
-        </View>
+        ) : null}
       </Animated.ScrollView>
     </View>
   );

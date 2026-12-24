@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { cmd, content, playlistOps, readableError, type Playlist, type Track } from '../services/api';
-import { addToQueue } from '../likes';
+import { addToQueue, useLikes } from '../likes';
 import { color, motion, radius, space, type } from '../theme/theme';
 import { Artwork } from './Artwork';
 import { Icon, type IconName } from './Icon';
@@ -28,6 +28,8 @@ export function TrackMenu({
   onNote: (text: string) => void;
 }): React.JSX.Element | null {
   const anim = useRef(new Animated.Value(0)).current;
+  const likes = useLikes();
+  const liked = Boolean(track && likes.ids.has(track.videoId));
   const [mounted, setMounted] = useState(Boolean(track));
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState(false);
@@ -161,6 +163,19 @@ export function TrackMenu({
         ) : (
           <View style={styles.list}>
             <MenuRow
+              icon={liked ? 'check' : 'plus'}
+              tint={liked ? color.success : color.inkMuted}
+              strokeWidth={3}
+              label="Liked Songs"
+              disabled={busy}
+              onPress={() =>
+                void run('Liked Songs', async () => {
+                  await likes.toggle(track);
+                  onNote(liked ? 'Removed from Liked Songs' : 'Added to Liked Songs');
+                })
+              }
+            />
+            <MenuRow
               icon="list-music"
               label="Add to queue"
               disabled={busy}
@@ -228,12 +243,16 @@ function MenuRow({
   meta,
   onPress,
   disabled,
+  tint = color.inkMuted,
+  strokeWidth,
 }: {
   icon: IconName;
   label: string;
   meta?: string;
   onPress: () => void;
   disabled?: boolean;
+  tint?: string;
+  strokeWidth?: number;
 }): React.JSX.Element {
   return (
     <Press
@@ -243,7 +262,7 @@ function MenuRow({
       accessibilityLabel={label}
       style={styles.row}>
       <View style={styles.rowIcon}>
-        <Icon name={icon} size={18} tint={color.inkMuted} />
+        <Icon name={icon} size={18} tint={tint} strokeWidth={strokeWidth} />
       </View>
       <Text style={styles.rowLabel} numberOfLines={1}>
         {label}

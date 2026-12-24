@@ -68,6 +68,12 @@ export async function saveSession(token: string | undefined, user: User | undefi
   return user ?? null;
 }
 
+/** Keeps the cached identity in step after a profile edit. */
+export async function updateCachedUser(user: User): Promise<void> {
+  if (!store) return;
+  await store.setItem(USER_KEY, JSON.stringify(user)).catch(() => false);
+}
+
 export async function clearSession(): Promise<void> {
   await setSessionToken(null);
   if (store) {

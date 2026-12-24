@@ -58,6 +58,10 @@ class MainActivity : ReactActivity() {
      * every screen under the clock. StatusBar.currentHeight reports 0 here, so
      * the inset comes from the window instead: pad the content view by the
      * status bar and cutout height once insets arrive.
+     *
+     * Edge-to-edge also stops adjustResize from shrinking the window for the
+     * keyboard, so the IME inset is applied by hand: a sheet's Save button has
+     * to stay above the keys instead of hiding behind them.
      */
     private fun applyStatusBarInset() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
@@ -66,7 +70,8 @@ class MainActivity : ReactActivity() {
                 android.view.WindowInsets.Type.statusBars() or
                     android.view.WindowInsets.Type.displayCutout(),
             )
-            view.setPadding(bars.left, bars.top, bars.right, 0)
+            val ime = insets.getInsets(android.view.WindowInsets.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, ime.bottom)
             insets
         }
     }

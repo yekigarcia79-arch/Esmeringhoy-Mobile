@@ -20,7 +20,18 @@ export interface User {
   username: string;
   email?: string;
   id?: string;
+  /** The name shown on the profile; empty means "use the username". */
+  displayName?: string | null;
+  /** A path or URL to the profile picture, null when there is none. */
+  avatar?: string | null;
   [key: string]: unknown;
+}
+
+/** The full URL of the account picture, or undefined when there is none. */
+export function avatarUri(user: User | null | undefined): string | undefined {
+  const raw = user?.avatar;
+  if (!raw) return undefined;
+  return /^https?:\/\//.test(raw) ? raw : `${API_BASE}${raw}`;
 }
 
 /** What the activation link reports back once the app opens it. */
@@ -35,6 +46,8 @@ export interface Track {
   artist?: string;
   album?: string;
   duration?: number;
+  /** The catalogue's own name for the length; album and search rows carry this. */
+  durationSec?: number;
   thumb?: string;
   /** "1.2M views" when the server knows the count. */
   plays?: string;
@@ -108,6 +121,8 @@ export interface AppSnapshot {
   current?: Track | null;
   results?: Track[];
   artistHit?: Artist | null;
+  /** True while the server is still filling the rest of a search's list. */
+  searchFill?: boolean;
   queue?: Track[];
   queueCount?: number;
   playlists?: Playlist[];
@@ -282,6 +297,7 @@ async function request<T>(
 
 const get = <T>(path: string, extra?: Record<string, string>) => request<T>('GET', path, undefined, extra);
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body);
+const del = <T>(path: string) => request<T>('DELETE', path);
 
 // ------------------------------------------------------------------- auth
 export const auth = {
@@ -372,6 +388,17 @@ export const auth = {
   logout: () => post<unknown>('/api/auth/logout'),
 };
 
+// ----------------------------------------------------------------- profile
+// The display name and the picture live on the account, so every client
+// that signs in reads them back from /api/auth/me.
+export const profile = {
+  saveName: (displayName: string) =>
+    post<{ user?: User; error?: string }>('/api/profile', { displayName }),
+  saveAvatar: (image: string) =>
+    post<{ user?: User; error?: string }>('/api/profile/avatar', { image }),
+  removeAvatar: () => del<{ user?: User; error?: string }>('/api/profile/avatar'),
+};
+
 // ---------------------------------------------------------------- content
 // Read-only endpoints. Navigation and mutation go through `cmd` below: the
 // backend keeps view, queue, playlists and lyrics in a server-side state
@@ -427,7 +454,7 @@ export const content = {
       `/api/videofind?title=${encodeURIComponent(track.title || '')}` +
         `&artist=${encodeURIComponent(track.artist || '')}` +
         `&id=${encodeURIComponent(track.videoId)}` +
-        `&dur=${encodeURIComponent(String(track.duration || 0))}`,
+        `&dur=${encodeURIComponent(String(track.duration ?? track.durationSec ?? 0))}`,
       { 'cache-control': 'no-cache' },
     ),
   songFind: (track: Track) =>
@@ -470,6 +497,9 @@ export const player = {
   // another lookup.
   savePosition: (track: Track, pos: number, dur: number) =>
     cmd('savePosition', { videoId: track.videoId, track, pos, dur }),
+  // An album's Play button: the album's tracks become the queue and nothing
+  // else plays — no radio when the last one ends.
+  playAlbum: (tracks: Track[]) => cmd('playAlbum', { tracks }),
 };
 
 export const queueOps = {
