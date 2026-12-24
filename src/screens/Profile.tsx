@@ -1,8 +1,9 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { avatarUri, readableError, type User } from '../services/api';
 import { engine, formatBytes } from '../services/engine';
+import { updater } from '../services/updater';
 import { color, radius, space, type } from '../theme/theme';
 import { Avatar } from '../components/Avatar';
 import {
@@ -28,16 +29,32 @@ export function ProfileScreen({
   now,
   user,
   onEditProfile,
+  onCheckUpdates,
   onSignOut,
   onRefresh,
 }: CommonProps & {
   user: User | null;
   onEditProfile: () => void;
+  onCheckUpdates: () => void;
   onSignOut: () => void;
   onRefresh: () => void;
 }): React.JSX.Element {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [version, setVersion] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    void updater
+      .installedVersion()
+      .then(info => {
+        if (alive) setVersion(info.versionName || '');
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const run = useCallback(
     async (label: string, action: () => Promise<unknown>) => {
@@ -111,6 +128,19 @@ export function ProfileScreen({
       </Section>
 
       {note ? <Text style={styles.note}>{note}</Text> : null}
+
+      <Section title="APP">
+        <Card>
+          <Row label="Version" value={version ? `v${version}` : '—'} />
+          <Button
+            label="Check for updates"
+            icon="cloud-download"
+            tone="quiet"
+            full
+            onPress={onCheckUpdates}
+          />
+        </Card>
+      </Section>
 
       <Section title="SESSION">
         <Button label="Sign out" icon="log-out" tone="danger" full onPress={onSignOut} />

@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The updater hands a verified APK to Android's own installer; the user
+         still confirms the install and allows installs from this app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".MainApplication"
@@ -63,6 +66,18 @@
                 <data android:host="track" />
             </intent-filter>
         </activity>
+
+        <!-- The downloaded update APK is shared with the system installer through
+             a FileProvider: a file:// URI would be refused on API 24+. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
 
         <!-- Background playback. mediaPlayback is required from API 34 onwards
              and the session stays alive while the app is backgrounded. -->

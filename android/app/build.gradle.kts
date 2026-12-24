@@ -21,8 +21,10 @@ android {
         // React Native for 24, and every 35-only API is behind a runtime check.
         minSdk = 26
         targetSdk = 35         // raised to 36 once AGP/RN are bumped (see shared/BUILD.md)
-        versionCode = 1
-        versionName = "1.0.0"
+        // The installed version is what the updater compares against the latest
+        // GitHub release tag (v1.0.2 -> 1.0.2). Bump both for every release.
+        versionCode = 4
+        versionName = "1.0.3"
 
         ndk {
             // Every phone from Android 8 up, 64-bit or not: cheap handsets are

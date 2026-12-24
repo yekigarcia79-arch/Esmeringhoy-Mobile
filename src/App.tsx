@@ -15,10 +15,12 @@ import { PlaylistScreen } from './screens/Playlist';
 import { ProfileScreen } from './screens/Profile';
 import { QueueScreen } from './screens/Queue';
 import { SearchScreen } from './screens/Search';
+import { UpdateScreen } from './screens/Update';
 import type { Now } from './screens/types';
 import { auth, cmd, content, type Track, type User } from './services/api';
 import { engine, eventPayload, formatTime, type EngineSnapshot } from './services/engine';
 import { clearSession, loadSession, updateCachedUser } from './services/session';
+import { updater, type UpdateCheck } from './services/updater';
 import { trackIdFromUrl } from './services/share';
 import { ProgressContext, type Progress } from './playback';
 import { TabBar, type TabKey } from './components/TabBar';
@@ -39,7 +41,7 @@ const EMPTY_NOW: Now = {
   cache: { bytes: 0, entries: 0, cap: 0 },
 };
 
-type Overlay = 'player' | 'queue' | 'lyrics' | 'playlist' | 'artist' | 'album' | 'import' | 'profile';
+type Overlay = 'player' | 'queue' | 'lyrics' | 'playlist' | 'artist' | 'album' | 'import' | 'profile' | 'update';
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -120,6 +122,10 @@ function Shell(): React.JSX.Element {
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [sheetVisible, setSheetVisible] = useState(false);
+  // The launch check's answer, handed to the update sheet so it does not
+  // ask GitHub a second time. Null means "check when the sheet opens".
+  const [updateInitial, setUpdateInitial] = useState<UpdateCheck | null>(null);
+  const updateChecked = useRef(false);
   const mounted = useRef(true);
   const polling = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The newest playhead the engine reported, readable from timers without
@@ -368,6 +374,25 @@ function Shell(): React.JSX.Element {
 
   const closeOverlay = useCallback(() => setSheetVisible(false), []);
 
+  // One update check per launch, in the background: the app is already
+  // usable while GitHub answers, and a failed check changes nothing. The
+  // sheet only opens when a newer release is actually published.
+  useEffect(() => {
+    if (!ready || !signedIn || updateChecked.current) return undefined;
+    updateChecked.current = true;
+    let alive = true;
+    // A previous update's APK is no longer needed once the app runs again.
+    void updater.cleanup();
+    void updater.check().then(result => {
+      if (!alive || result.status !== 'available') return;
+      setUpdateInitial(result);
+      openOverlay('update');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [openOverlay, ready, signedIn]);
+
   const note = useCallback((text: string) => {
     setToast(text);
     if (noteTimer.current) clearTimeout(noteTimer.current);
@@ -565,6 +590,10 @@ function Shell(): React.JSX.Element {
             {...common}
             user={user}
             onEditProfile={() => openOverlay('profile')}
+            onCheckUpdates={() => {
+              setUpdateInitial(null);
+              openOverlay('update');
+            }}
             onSignOut={() => void onSignOut()}
             onRefresh={() => void refresh()}
           />
@@ -708,6 +737,9 @@ function Shell(): React.JSX.Element {
             {overlay === 'import' ? <ImportScreen onDone={closeOverlay} /> : null}
             {overlay === 'profile' ? (
               <EditProfileScreen user={user} onUserChanged={onUserChanged} onClose={closeOverlay} />
+            ) : null}
+            {overlay === 'update' ? (
+              <UpdateScreen initial={updateInitial} onClose={closeOverlay} />
             ) : null}
           </Sheet>
         ) : null}

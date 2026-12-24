@@ -36,6 +36,7 @@ export const color = {
 
   danger: '#F2706A',
   dangerWash: 'rgba(242,112,106,0.12)',
+  dangerLine: 'rgba(242,112,106,0.35)',
   success: '#5CC98D',
 } as const;
 
