@@ -23,8 +23,8 @@ android {
         targetSdk = 35         // raised to 36 once AGP/RN are bumped (see shared/BUILD.md)
         // The installed version is what the updater compares against the latest
         // GitHub release tag (v1.0.2 -> 1.0.2). Bump both for every release.
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
 
         ndk {
             // Every phone from Android 8 up, 64-bit or not: cheap handsets are
